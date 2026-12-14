@@ -101,8 +101,27 @@ pub struct ReplayStepReport {
     pub fence_value: u64,
     pub op_count: usize,
     pub gpu_elapsed_us: f64,
+    pub host_encode_us: f64,
     pub scratch_poisoned: bool,
     pub poisoned_allocations: Vec<u32>,
+    pub zero_jit_archive: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BenchmarkProgramReport {
+    pub name: String,
+    pub op_count: usize,
+    pub ops_per_cb_split: u32,
+    pub cb_count: usize,
+    pub warmup_iters: u32,
+    pub timed_iters: u32,
+    pub gpu_median_us: f64,
+    pub gpu_p95_us: f64,
+    pub gpu_min_us: f64,
+    pub host_encode_median_us: f64,
+    pub host_encode_p95_us: f64,
+    pub host_encode_min_us: f64,
+    pub residency_allocated_bytes: u64,
     pub zero_jit_archive: bool,
 }
 
@@ -111,7 +130,7 @@ pub struct ReplaySession {
     device: Device,
     queue: Queue,
     allocator: CommandAllocator,
-    cmd_buf: CommandBuffer,
+    cmd_bufs: Vec<CommandBuffer>,
     shared_event: SharedEvent,
     counter_heap: CounterHeap,
     ts_buf: Buffer,
@@ -120,6 +139,8 @@ pub struct ReplaySession {
     pipeline_by_label: HashMap<String, u32>,
     buffers: BTreeMap<u32, Buffer>,
     scratch_ids: HashSet<u32>,
+    registered_programs: HashMap<String, Program>,
+    program_bundle_json: Option<String>,
     residency_set: Option<ResidencySet>,
     residency_dirty: bool,
     fence_seq: u64,
@@ -144,7 +165,7 @@ impl ReplaySession {
             device,
             queue,
             allocator,
-            cmd_buf,
+            cmd_bufs: vec![cmd_buf],
             shared_event,
             counter_heap,
             ts_buf,
@@ -153,6 +174,8 @@ impl ReplaySession {
             pipeline_by_label: HashMap::new(),
             buffers: BTreeMap::new(),
             scratch_ids: HashSet::new(),
+            registered_programs: HashMap::new(),
+            program_bundle_json: None,
             residency_set: None,
             residency_dirty: true,
             fence_seq: 0,
@@ -175,7 +198,7 @@ impl ReplaySession {
         let container = IngotContainer::open(ingot_path)?;
         let claim = CoreClaim::read(container.protected_core())?;
 
-        let (rank_body, decoded_archive, container_ref) =
+        let (rank_body, decoded_archive, decoded_bundle_json, container_ref) =
             if let Some(pk_hex) = public_key_hex.map(str::trim).filter(|s| !s.is_empty()) {
                 let pk_bytes = hex::decode(pk_hex).map_err(|e| {
                     CrucibleError::InvalidArg(format!("invalid public_key_hex: {e}"))
@@ -220,13 +243,25 @@ impl ReplaySession {
                             "rank {rank} not found in deployment `{target_dep}`"
                         ))
                     })?;
-                (rb, raw_archive, authorized.verified().container.form())
+                let bundle_json = if let Some(prog_res) = rb
+                    .resources
+                    .iter()
+                    .find(|r| ExecutableKind::try_from(r.kind) == Ok(ExecutableKind::Program))
+                {
+                    let raw = authorized.decode_executable(prog_res)?;
+                    Some(String::from_utf8(raw).map_err(|e| {
+                        CrucibleError::Replay(format!("Program resource not UTF-8 JSON: {e}"))
+                    })?)
+                } else {
+                    None
+                };
+                (rb, raw_archive, bundle_json, authorized.verified().container.form())
             } else {
                 // Structural verification without external public key.
                 let protected = container.protected_core();
                 let core_body = CoreBody::decode(protected.core_body.as_slice())
                     .map_err(superalloy_ingot::IngotError::from)?;
-                let mut found: Option<(RankBody, Vec<u8>)> = None;
+                let mut found: Option<(RankBody, Vec<u8>, Option<String>)> = None;
                 for (dep_pos, signed_dep) in protected.deployments.iter().enumerate() {
                     let dep_body = DeploymentBody::decode(signed_dep.body.as_slice())
                         .map_err(superalloy_ingot::IngotError::from)?;
@@ -272,7 +307,36 @@ impl ReplaySession {
                         })?;
                         let stored = container.read_payload_slice(&pid, slice.offset, slice.nbytes)?;
                         let raw_archive = verify_and_decode_executable(res, &stored)?;
-                        found = Some((rb, raw_archive));
+
+                        let bundle_json = if let Some(prog_res) = rb
+                            .resources
+                            .iter()
+                            .find(|r| ExecutableKind::try_from(r.kind) == Ok(ExecutableKind::Program))
+                        {
+                            let pslice = prog_res.stored.as_ref().ok_or_else(|| {
+                                CrucibleError::Replay(
+                                    "Program resource missing stored slice".to_string(),
+                                )
+                            })?;
+                            let ppid: [u8; 32] =
+                                pslice.payload_id.as_slice().try_into().map_err(|_| {
+                                    CrucibleError::Replay(
+                                        "Program resource payload_id != 32 B".to_string(),
+                                    )
+                                })?;
+                            let pstored =
+                                container.read_payload_slice(&ppid, pslice.offset, pslice.nbytes)?;
+                            let raw_bundle = verify_and_decode_executable(prog_res, &pstored)?;
+                            Some(String::from_utf8(raw_bundle).map_err(|e| {
+                                CrucibleError::Replay(format!(
+                                    "Program resource not UTF-8 JSON: {e}"
+                                ))
+                            })?)
+                        } else {
+                            None
+                        };
+
+                        found = Some((rb, raw_archive, bundle_json));
                         break;
                     }
                     if found.is_some() {
@@ -280,10 +344,10 @@ impl ReplaySession {
                     }
                 }
                 let _ = core_body;
-                let (rb, raw_archive) = found.ok_or_else(|| {
+                let (rb, raw_archive, bundle_json) = found.ok_or_else(|| {
                     CrucibleError::Replay("matching deployment/rank with MTL4Archive not found".to_string())
                 })?;
-                (rb, raw_archive, container.form())
+                (rb, raw_archive, bundle_json, container.form())
             };
         let _ = container_ref;
 
@@ -303,6 +367,7 @@ impl ReplaySession {
 
         let mut session = Self::from_archive(&arch_path)?;
         session.temp_archive_dir = Some(temp_dir);
+        session.program_bundle_json = decoded_bundle_json;
 
         // Re-open container to materialize static allocations & initializers into Metal 4 shared buffers.
         let reopen = IngotContainer::open(ingot_path)?;
@@ -475,29 +540,29 @@ impl ReplaySession {
         poisoned
     }
 
-    /// Replay a sequence of symbolic Metal 4 ops on GPU, optionally poisoning scratch first.
-    pub fn replay_program(
-        &mut self,
-        ops: &[ReplayOpSpec],
-        poison_scratch: bool,
-        poison_pattern: u32,
-        timeout_ms: u64,
-    ) -> Result<ReplayStepReport, CrucibleError> {
+    /// Return the decoded `SerializedProgramBundle` JSON string if present in the ingot.
+    pub fn program_bundle_json(&self) -> Option<&str> {
+        self.program_bundle_json.as_deref()
+    }
+
+    fn ensure_cmd_bufs(&mut self, needed: usize) -> Result<(), CrucibleError> {
+        let target = needed.clamp(1, 32);
+        while self.cmd_bufs.len() < target {
+            let idx = self.cmd_bufs.len();
+            let cb = self
+                .device
+                .create_command_buffer(&format!("crucible.qualify.cb.{idx}"))?;
+            self.cmd_bufs.push(cb);
+        }
+        Ok(())
+    }
+
+    fn build_program(&self, ops: &[ReplayOpSpec]) -> Result<Program, CrucibleError> {
         if ops.is_empty() {
             return Err(CrucibleError::InvalidArg(
-                "replay_program requires at least one op".to_string(),
+                "replay program requires at least one op".to_string(),
             ));
         }
-        if self.residency_dirty {
-            self.rebuild_residency()?;
-        }
-
-        let poisoned_allocations = if poison_scratch {
-            self.poison_scratch(poison_pattern)
-        } else {
-            Vec::new()
-        };
-
         let mut program = Program::with_capacity(ops.len(), ops.len() * 4);
         for op in ops {
             let barrier = parse_barrier_mode(&op.barrier_before)?;
@@ -581,6 +646,36 @@ impl ReplaySession {
                 }
             }
         }
+        Ok(program)
+    }
+
+    /// Pre-rebase a named `Program` once onto live GPU addresses for zero-overhead replay & G8 timing.
+    pub fn register_program(
+        &mut self,
+        name: &str,
+        ops: &[ReplayOpSpec],
+    ) -> Result<usize, CrucibleError> {
+        if self.residency_dirty {
+            self.rebuild_residency()?;
+        }
+        let prog = self.build_program(ops)?;
+        let n = prog.len();
+        self.registered_programs.insert(name.to_string(), prog);
+        Ok(n)
+    }
+
+    fn execute_quench_program(
+        &mut self,
+        program: &Program,
+        ops_per_cb_split: u32,
+        timeout_ms: u64,
+    ) -> Result<(u64, f64, f64), CrucibleError> {
+        let n_cbs = if ops_per_cb_split == 0 {
+            1
+        } else {
+            program.len().div_ceil(ops_per_cb_split as usize).clamp(1, 32)
+        };
+        self.ensure_cmd_bufs(n_cbs)?;
 
         // Previous fence_seq is guaranteed complete before resetting allocator.
         self.allocator.reset()?;
@@ -602,12 +697,14 @@ impl ReplaySession {
         }
 
         let pso_refs: Vec<&Pipeline> = self.pipelines.iter().collect();
+        let cb_refs: Vec<&CommandBuffer> = self.cmd_bufs.iter().take(n_cbs).collect();
+        let t_enc = Instant::now();
         self.queue.submit_program(
             &self.allocator,
-            &[&self.cmd_buf],
-            0,
+            &cb_refs,
+            ops_per_cb_split,
             &pso_refs,
-            &program,
+            program,
             Some((&self.counter_heap, 0, self.ts_buf.gpu_address())),
             Some((&self.shared_event, next_seq)),
             Some((
@@ -615,6 +712,7 @@ impl ReplaySession {
                 (&err_slot as *const Mutex<Option<String>>) as *mut c_void,
             )),
         )?;
+        let host_encode_us = t_enc.elapsed().as_secs_f64() * 1e6;
 
         self.shared_event.wait(next_seq, timeout_ms)?;
         self.fence_seq = next_seq;
@@ -628,13 +726,121 @@ impl ReplaySession {
         let ts_ticks = self.counter_heap.resolve_cpu(0, 2)?;
         let delta = ts_ticks[1].saturating_sub(ts_ticks[0]);
         let gpu_elapsed_us = ticks_to_us(delta, self.timestamp_frequency_hz);
+        Ok((next_seq, gpu_elapsed_us, host_encode_us))
+    }
+
+    /// Replay a sequence of symbolic Metal 4 ops on GPU, optionally poisoning scratch first.
+    pub fn replay_program(
+        &mut self,
+        ops: &[ReplayOpSpec],
+        poison_scratch: bool,
+        poison_pattern: u32,
+        timeout_ms: u64,
+        ops_per_cb_split: u32,
+    ) -> Result<ReplayStepReport, CrucibleError> {
+        if self.residency_dirty {
+            self.rebuild_residency()?;
+        }
+
+        let poisoned_allocations = if poison_scratch {
+            self.poison_scratch(poison_pattern)
+        } else {
+            Vec::new()
+        };
+
+        let program = self.build_program(ops)?;
+        let op_count = program.len();
+        let (fence_value, gpu_elapsed_us, host_encode_us) =
+            self.execute_quench_program(&program, ops_per_cb_split, timeout_ms)?;
 
         Ok(ReplayStepReport {
-            fence_value: next_seq,
-            op_count: ops.len(),
+            fence_value,
+            op_count,
             gpu_elapsed_us,
+            host_encode_us,
             scratch_poisoned: poison_scratch,
             poisoned_allocations,
+            zero_jit_archive: true,
+        })
+    }
+
+    /// Execute a pre-registered `Program` for `warmup_iters` + `timed_iters` purely in Rust/C-ABI
+    /// (zero Python overhead per iteration) and return median/p95 GPU and host-encode timings.
+    #[allow(clippy::too_many_arguments)]
+    pub fn benchmark_registered_program(
+        &mut self,
+        name: &str,
+        ops_per_cb_split: u32,
+        warmup_iters: u32,
+        timed_iters: u32,
+        poison_scratch: bool,
+        poison_pattern: u32,
+        timeout_ms: u64,
+    ) -> Result<BenchmarkProgramReport, CrucibleError> {
+        if timed_iters == 0 {
+            return Err(CrucibleError::InvalidArg(
+                "timed_iters must be > 0".to_string(),
+            ));
+        }
+        if self.residency_dirty {
+            self.rebuild_residency()?;
+        }
+        let program = self.registered_programs.remove(name).ok_or_else(|| {
+            CrucibleError::InvalidArg(format!("unknown registered program `{name}`"))
+        })?;
+        let op_count = program.len();
+        let cb_count = if ops_per_cb_split == 0 {
+            1
+        } else {
+            op_count.div_ceil(ops_per_cb_split as usize).clamp(1, 32)
+        };
+
+        let run_result = (|| -> Result<(Vec<f64>, Vec<f64>), CrucibleError> {
+            for _ in 0..warmup_iters {
+                if poison_scratch {
+                    self.poison_scratch(poison_pattern);
+                }
+                let _ = self.execute_quench_program(&program, ops_per_cb_split, timeout_ms)?;
+            }
+            let mut gpu_us = Vec::with_capacity(timed_iters as usize);
+            let mut enc_us = Vec::with_capacity(timed_iters as usize);
+            for _ in 0..timed_iters {
+                if poison_scratch {
+                    self.poison_scratch(poison_pattern);
+                }
+                let (_, g, e) =
+                    self.execute_quench_program(&program, ops_per_cb_split, timeout_ms)?;
+                gpu_us.push(g);
+                enc_us.push(e);
+            }
+            Ok((gpu_us, enc_us))
+        })();
+
+        // Always restore the registered program even on error.
+        self.registered_programs.insert(name.to_string(), program);
+        let (mut gpu_us, mut enc_us) = run_result?;
+
+        gpu_us.sort_by(|a, b| a.total_cmp(b));
+        enc_us.sort_by(|a, b| a.total_cmp(b));
+        let n = gpu_us.len();
+        let med_idx = n / 2;
+        let p95_idx = ((n as f64) * 0.95).ceil() as usize;
+        let p95_idx = p95_idx.saturating_sub(1).min(n - 1);
+
+        Ok(BenchmarkProgramReport {
+            name: name.to_string(),
+            op_count,
+            ops_per_cb_split,
+            cb_count,
+            warmup_iters,
+            timed_iters,
+            gpu_median_us: gpu_us[med_idx],
+            gpu_p95_us: gpu_us[p95_idx],
+            gpu_min_us: gpu_us[0],
+            host_encode_median_us: enc_us[med_idx],
+            host_encode_p95_us: enc_us[p95_idx],
+            host_encode_min_us: enc_us[0],
+            residency_allocated_bytes: self.residency_allocated_bytes(),
             zero_jit_archive: true,
         })
     }

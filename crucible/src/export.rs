@@ -14,8 +14,8 @@ use sha2::{Digest, Sha256};
 use superalloy_ingot::proto::{
     Allocation, AllocationOffset, ArgBinding, ArgBindingTarget, CacheGeometry, CompletionCursor,
     ContinuationLayout, CoreBody, DefaultSamplingParameters, DeploymentBody, DynamicCapacityGroup,
-    DynamicSizing, EmbeddingTableDesc, ExecutableKind, FrontendContract, GraphContract,
-    ImageLayoutKind, ImagePreprocessorKind, Initializer, InputIndexing, PagePlane,
+    DynamicSizing, EmbeddingTableDesc, ExecutableKind, FrontendAsset, FrontendContract,
+    GraphContract, ImageLayoutKind, ImagePreprocessorKind, Initializer, InputIndexing, PagePlane,
     PayloadDescriptor, PayloadRole, PayloadSlice, PayloadUse, ProgramKind, PublisherMetadata,
     RankBody, ReasoningParser, ReasoningParserKind, RelocationKind, SamplingFloatRange,
     SamplingIntRange, SamplingRanges, ScalePlaneDescriptor, ServingContract, StartupTuningProgram,
@@ -87,7 +87,82 @@ pub struct ExportIngotReport {
     pub archive_raw_nbytes: u64,
     pub archive_compressed_nbytes: u64,
     pub archive_chunk_count: usize,
+    pub has_program_bundle: bool,
+    pub program_bundle_raw_nbytes: u64,
+    pub program_bundle_compressed_nbytes: u64,
+    pub program_bundle_chunk_count: usize,
+    pub asset_count: usize,
     pub alignment_bytes: usize,
+}
+
+/// Validate that `program_bundle_json` conforms to `SerializedProgramBundle` (`version == 1`).
+fn validate_program_bundle_json(raw_json: &str) -> Result<Vec<u8>, CrucibleError> {
+    let val: Value = serde_json::from_str(raw_json)?;
+    let obj = val.as_object().ok_or_else(|| {
+        CrucibleError::Contract("program_bundle_json root must be a JSON object".to_string())
+    })?;
+    let version = obj.get("version").and_then(Value::as_u64).ok_or_else(|| {
+        CrucibleError::Contract("program_bundle_json missing uint `version`".to_string())
+    })?;
+    if version != 1 {
+        return Err(CrucibleError::Contract(format!(
+            "unsupported program_bundle_json version {version} (expected 1)"
+        )));
+    }
+    let pipelines = obj.get("pipelines").and_then(Value::as_array).ok_or_else(|| {
+        CrucibleError::Contract("program_bundle_json missing array `pipelines`".to_string())
+    })?;
+    for (idx, p) in pipelines.iter().enumerate() {
+        let pobj = p.as_object().ok_or_else(|| {
+            CrucibleError::Contract(format!("program_bundle.pipelines[{idx}] must be an object"))
+        })?;
+        if pobj.get("fn_name").and_then(Value::as_str).is_none_or(str::is_empty) {
+            return Err(CrucibleError::Contract(format!(
+                "program_bundle.pipelines[{idx}] missing non-empty `fn_name`"
+            )));
+        }
+        if pobj.get("archive_label").and_then(Value::as_str).is_none() {
+            return Err(CrucibleError::Contract(format!(
+                "program_bundle.pipelines[{idx}] missing string `archive_label`"
+            )));
+        }
+    }
+    let programs = obj.get("programs").and_then(Value::as_array).ok_or_else(|| {
+        CrucibleError::Contract("program_bundle_json missing array `programs`".to_string())
+    })?;
+    for (idx, prog) in programs.iter().enumerate() {
+        let pobj = prog.as_object().ok_or_else(|| {
+            CrucibleError::Contract(format!("program_bundle.programs[{idx}] must be an object"))
+        })?;
+        if pobj.get("name").and_then(Value::as_str).is_none_or(str::is_empty) {
+            return Err(CrucibleError::Contract(format!(
+                "program_bundle.programs[{idx}] missing non-empty `name`"
+            )));
+        }
+        let ops = pobj.get("ops").and_then(Value::as_array).ok_or_else(|| {
+            CrucibleError::Contract(format!("program_bundle.programs[{idx}] missing array `ops`"))
+        })?;
+        for (op_idx, op) in ops.iter().enumerate() {
+            let tag = op
+                .as_object()
+                .and_then(|m| m.get("op"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    CrucibleError::Contract(format!(
+                        "program_bundle.programs[{idx}].ops[{op_idx}] missing `op` tag"
+                    ))
+                })?;
+            match tag {
+                "compute_dispatch" | "buffer_copy" | "buffer_fill" => {}
+                other => {
+                    return Err(CrucibleError::Contract(format!(
+                        "program_bundle.programs[{idx}].ops[{op_idx}] unknown op `{other}`"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(serde_json::to_vec(&val)?)
 }
 
 /// Export a validated, signed 16 KiB-aligned `ingot` container (`directory` or `packed` form).
@@ -100,6 +175,8 @@ pub fn export_ingot_native(
     output_format: &str,
     signing_key_hex: Option<&str>,
     publisher_id: Option<&str>,
+    program_bundle_json: Option<&str>,
+    frontend_assets: Option<&BTreeMap<String, Vec<u8>>>,
 ) -> Result<ExportIngotReport, CrucibleError> {
     let form = match output_format.trim().to_ascii_lowercase().as_str() {
         "directory" | "dir" => ContainerForm::Directory,
@@ -189,6 +266,76 @@ pub fn export_ingot_native(
         rank_resources.push(encoded.resource);
     }
 
+    // Optional SerializedProgramBundle JSON -> 4 MiB zstd chunks as ExecutableKind::Program.
+    let mut has_program_bundle = false;
+    let mut program_bundle_raw_nbytes = 0u64;
+    let mut program_bundle_compressed_nbytes = 0u64;
+    let mut program_bundle_chunk_count = 0usize;
+
+    if let Some(bundle_str) = program_bundle_json.map(str::trim).filter(|s| !s.is_empty()) {
+        let canonical_bundle = validate_program_bundle_json(bundle_str)?;
+        let encoded = encode_executable(2, ExecutableKind::Program, &canonical_bundle)?;
+        has_program_bundle = true;
+        program_bundle_raw_nbytes = canonical_bundle.len() as u64;
+        program_bundle_compressed_nbytes = encoded.compressed_bytes.len() as u64;
+        program_bundle_chunk_count = encoded.resource.chunk_sha256.len();
+
+        let prog_pid = encoded.payload_id;
+        payload_ids_hex.insert("program_bundle".to_string(), hex::encode(prog_pid));
+        if seen_pids.insert(prog_pid) {
+            let safe_dep = sanitize_payload_name(&meta.deployment_id);
+            let dir_rel = format!(
+                "deployments/{safe_dep}/rank-{}/programs.safetensors",
+                meta.rank
+            );
+            let packed_name = format!("deployments.{safe_dep}.rank-{}.programs", meta.rank);
+            rank_payload_descs.push(PayloadDescriptor {
+                id: prog_pid.to_vec(),
+                nbytes: encoded.compressed_bytes.len() as u64,
+            });
+            unique_payloads.push((prog_pid, dir_rel, packed_name, encoded.compressed_bytes));
+        }
+        rank_resources.push(encoded.resource);
+    }
+
+    // Optional SHA-256 authenticated FrontendAssets (`tokenizer.json`, `chat_template.jinja`, etc.).
+    let mut core_payload_descs: Vec<PayloadDescriptor> = Vec::new();
+    let mut core_assets: Vec<FrontendAsset> = Vec::new();
+    if let Some(assets) = frontend_assets {
+        for (asset_name, asset_bytes) in assets {
+            if asset_name.trim().is_empty() {
+                return Err(CrucibleError::InvalidArg(
+                    "frontend asset name must be non-empty".to_string(),
+                ));
+            }
+            let pid = sha256_bytes(asset_bytes);
+            payload_ids_hex.insert(format!("asset:{asset_name}"), hex::encode(pid));
+            if seen_pids.insert(pid) {
+                let safe = sanitize_payload_name(asset_name);
+                let dir_rel = format!("assets/{safe}.safetensors");
+                let packed_name = format!("assets.{safe}");
+                unique_payloads.push((pid, dir_rel, packed_name, asset_bytes.clone()));
+            }
+            core_payload_descs.push(PayloadDescriptor {
+                id: pid.to_vec(),
+                nbytes: asset_bytes.len() as u64,
+            });
+            core_assets.push(FrontendAsset {
+                name: asset_name.clone(),
+                payload: Some(PayloadUse {
+                    slice: Some(PayloadSlice {
+                        payload_id: pid.to_vec(),
+                        offset: 0,
+                        nbytes: asset_bytes.len() as u64,
+                    }),
+                    role: PayloadRole::Frontend as i32,
+                }),
+                sha256: pid.to_vec(),
+            });
+        }
+    }
+    let asset_count = core_assets.len();
+
     // Resolve Ed25519 signing key (explicit or ephemeral dev key).
     let (signing_key, ephemeral_dev_key) = match signing_key_hex {
         Some(hex_str) if !hex_str.trim().is_empty() => {
@@ -269,8 +416,8 @@ pub fn export_ingot_native(
             license_link: meta.license_link,
             ranks: meta.tensor_parallel.max(1),
         }),
-        payloads: vec![],
-        assets: vec![],
+        payloads: core_payload_descs,
+        assets: core_assets,
         deployments: vec![],
     };
 
@@ -332,6 +479,11 @@ pub fn export_ingot_native(
         archive_raw_nbytes,
         archive_compressed_nbytes,
         archive_chunk_count,
+        has_program_bundle,
+        program_bundle_raw_nbytes,
+        program_bundle_compressed_nbytes,
+        program_bundle_chunk_count,
+        asset_count,
         alignment_bytes: INGOT_ALIGNMENT,
     })
 }

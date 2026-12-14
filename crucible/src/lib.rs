@@ -262,10 +262,11 @@ fn compile_mtl4_archive(
 
 /// Convert `smelt`'s contract JSON into `superalloy-ingot`'s Protobuf `PreparedContract`,
 /// validate all structural invariants, write 16 KiB-aligned `.safetensors` (`directory` or
-/// `packed` form) with embedded zstd-chunked `MTL4Archive`, sign with Ed25519 `ProtectedCore`,
-/// and return exact digest & path metadata.
+/// `packed` form) with embedded zstd-chunked `MTL4Archive`, optional `SerializedProgramBundle`
+/// (`ExecutableKind::Program`), and optional SHA-256 authenticated `FrontendAsset`s, sign with
+/// Ed25519 `ProtectedCore`, and return exact digest & path metadata.
 #[pyfunction]
-#[pyo3(signature = (contract_json, payloads, archive_path, output_path, output_format, signing_key_hex=None, publisher_id=None))]
+#[pyo3(signature = (contract_json, payloads, archive_path, output_path, output_format, signing_key_hex=None, publisher_id=None, program_bundle_json=None, frontend_assets=None))]
 #[allow(clippy::too_many_arguments)]
 fn export_ingot(
     py: Python<'_>,
@@ -276,12 +277,26 @@ fn export_ingot(
     output_format: String,
     signing_key_hex: Option<String>,
     publisher_id: Option<String>,
+    program_bundle_json: Option<String>,
+    frontend_assets: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Py<PyAny>> {
     let mut payload_map: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for (k, v) in payloads.iter() {
         let name: String = k.extract()?;
         let bytes: Vec<u8> = v.extract()?;
         payload_map.insert(name, bytes);
+    }
+    let mut assets_map: Option<BTreeMap<String, Vec<u8>>> = None;
+    if let Some(adict) = frontend_assets {
+        let mut m = BTreeMap::new();
+        for (k, v) in adict.iter() {
+            let name: String = k.extract()?;
+            let bytes: Vec<u8> = v.extract()?;
+            m.insert(name, bytes);
+        }
+        if !m.is_empty() {
+            assets_map = Some(m);
+        }
     }
     let arch_path = archive_path.map(PathBuf::from);
     let out_path = PathBuf::from(output_path);
@@ -294,6 +309,8 @@ fn export_ingot(
             &output_format,
             signing_key_hex.as_deref(),
             publisher_id.as_deref(),
+            program_bundle_json.as_deref(),
+            assets_map.as_ref(),
         )
     })?;
     serialize_to_py(py, &report)
@@ -500,7 +517,45 @@ impl QualificationReplay {
         Ok(self.lock_session()?.poison_scratch(pattern_u32))
     }
 
-    #[pyo3(signature = (ops, poison_scratch=true, poison_pattern=DEFAULT_POISON_PATTERN_U32, timeout_ms=10_000, readback_allocations=None))]
+    fn program_bundle_json(&self) -> PyResult<Option<String>> {
+        Ok(self.lock_session()?.program_bundle_json().map(ToString::to_string))
+    }
+
+    fn register_program(&self, name: &str, ops: Vec<Bound<'_, PyDict>>) -> PyResult<usize> {
+        let mut parsed_ops = Vec::with_capacity(ops.len());
+        for d in &ops {
+            parsed_ops.push(extract_replay_op(d)?);
+        }
+        Ok(self.lock_session()?.register_program(name, &parsed_ops)?)
+    }
+
+    #[pyo3(signature = (name, ops_per_cb_split=250, warmup_iters=5, timed_iters=30, poison_scratch=false, poison_pattern=DEFAULT_POISON_PATTERN_U32, timeout_ms=30_000))]
+    #[allow(clippy::too_many_arguments)]
+    fn benchmark_registered_program(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        ops_per_cb_split: u32,
+        warmup_iters: u32,
+        timed_iters: u32,
+        poison_scratch: bool,
+        poison_pattern: u32,
+        timeout_ms: u64,
+    ) -> PyResult<Py<PyAny>> {
+        let rep = self.lock_session()?.benchmark_registered_program(
+            name,
+            ops_per_cb_split,
+            warmup_iters,
+            timed_iters,
+            poison_scratch,
+            poison_pattern,
+            timeout_ms,
+        )?;
+        serialize_to_py(py, &rep)
+    }
+
+    #[pyo3(signature = (ops, poison_scratch=true, poison_pattern=DEFAULT_POISON_PATTERN_U32, timeout_ms=10_000, readback_allocations=None, ops_per_cb_split=0))]
+    #[allow(clippy::too_many_arguments)]
     fn replay_program(
         &self,
         py: Python<'_>,
@@ -509,6 +564,7 @@ impl QualificationReplay {
         poison_pattern: u32,
         timeout_ms: u64,
         readback_allocations: Option<Vec<u32>>,
+        ops_per_cb_split: u32,
     ) -> PyResult<Py<PyAny>> {
         let mut parsed_ops = Vec::with_capacity(ops.len());
         for d in &ops {
@@ -520,11 +576,13 @@ impl QualificationReplay {
             poison_scratch,
             poison_pattern,
             timeout_ms,
+            ops_per_cb_split,
         )?;
         let out_dict = PyDict::new(py);
         out_dict.set_item("fence_value", report.fence_value)?;
         out_dict.set_item("op_count", report.op_count)?;
         out_dict.set_item("gpu_elapsed_us", report.gpu_elapsed_us)?;
+        out_dict.set_item("host_encode_us", report.host_encode_us)?;
         out_dict.set_item("scratch_poisoned", report.scratch_poisoned)?;
         out_dict.set_item("poisoned_allocations", report.poisoned_allocations)?;
         out_dict.set_item("zero_jit_archive", report.zero_jit_archive)?;
@@ -854,6 +912,52 @@ mod tests {
         let mut payloads = BTreeMap::new();
         payloads.insert("w.scale".to_string(), weight_bytes);
 
+        let bundle_json = json!({
+            "version": 1,
+            "pipelines": [
+                {"fn_name": "stage1_scale_to_scratch", "archive_label": "stage1_scale_to_scratch", "req_threads_x": 0, "support_icb": false},
+                {"fn_name": "stage2_scratch_to_out", "archive_label": "stage2_scratch_to_out", "req_threads_x": 0, "support_icb": false}
+            ],
+            "programs": [
+                {
+                    "name": "decode_b1",
+                    "ops": [
+                        {
+                            "op": "compute_dispatch",
+                            "pipeline_idx": 0,
+                            "grid": [4, 1, 1],
+                            "tg": [64, 1, 1],
+                            "tg_mem_bytes": 0,
+                            "barrier_before": 0,
+                            "bindings": [
+                                {"kind": "buffer_offset", "slot": 0, "allocation_id": 1, "byte_offset": 0},
+                                {"kind": "buffer_offset", "slot": 1, "allocation_id": 2, "byte_offset": 0},
+                                {"kind": "buffer_offset", "slot": 2, "allocation_id": 3, "byte_offset": 0}
+                            ]
+                        },
+                        {
+                            "op": "compute_dispatch",
+                            "pipeline_idx": 1,
+                            "grid": [4, 1, 1],
+                            "tg": [64, 1, 1],
+                            "tg_mem_bytes": 0,
+                            "barrier_before": 2,
+                            "bindings": [
+                                {"kind": "buffer_offset", "slot": 0, "allocation_id": 3, "byte_offset": 0},
+                                {"kind": "buffer_offset", "slot": 1, "allocation_id": 4, "byte_offset": 0}
+                            ]
+                        }
+                    ]
+                }
+            ]
+        })
+        .to_string();
+        let mut assets = BTreeMap::new();
+        assets.insert(
+            "chat_template.jinja".to_string(),
+            b"{% for m in messages %}{{ m.content }}{% endfor %}".to_vec(),
+        );
+
         let contract_json = sample_contract_json();
         let packed_path = dir.join("unit_packed.safetensors");
         let exp_packed = export_ingot_native(
@@ -864,9 +968,13 @@ mod tests {
             "packed",
             Some(&sk_hex),
             Some("superalloy-test"),
+            Some(&bundle_json),
+            Some(&assets),
         )
         .expect("export packed ingot");
         assert!(exp_packed.has_mtl4_archive);
+        assert!(exp_packed.has_program_bundle);
+        assert_eq!(exp_packed.asset_count, 1);
         assert_eq!(exp_packed.public_key_hex, pk_hex);
         assert_eq!(exp_packed.alignment_bytes, 16_384);
 
@@ -879,9 +987,13 @@ mod tests {
             "directory",
             Some(&sk_hex),
             Some("superalloy-test"),
+            Some(&bundle_json),
+            Some(&assets),
         )
         .expect("export directory ingot");
         assert_eq!(exp_dir.output_format, "directory");
+        assert!(exp_dir.has_program_bundle);
+        assert_eq!(exp_dir.asset_count, 1);
 
         // Verify both forms with the real public key and reject wrong public key
         let ver_packed =
@@ -903,6 +1015,7 @@ mod tests {
                 ReplaySession::from_ingot(&packed_path, Some(&pk_hex), None, 0)
                     .expect("ReplaySession::from_ingot");
             assert_eq!(replay.scratch_ids(), vec![3]);
+            assert!(replay.program_bundle_json().is_some());
             let p0 = replay
                 .load_pipeline("stage1_scale_to_scratch", "stage1_scale_to_scratch", 0, false)
                 .expect("load p0 zero-JIT");
@@ -961,11 +1074,19 @@ mod tests {
             ];
 
             let step = replay
-                .replay_program(&ops, true, DEFAULT_POISON_PATTERN_U32, 5_000)
+                .replay_program(&ops, true, DEFAULT_POISON_PATTERN_U32, 5_000, 0)
                 .expect("replay_program");
             assert!(step.scratch_poisoned);
             assert_eq!(step.poisoned_allocations, vec![3]);
             assert!(step.zero_jit_archive);
+            assert!(step.host_encode_us >= 0.0);
+
+            replay.register_program("decode_b1", &ops).expect("register_program");
+            let bench = replay
+                .benchmark_registered_program("decode_b1", 250, 2, 5, true, DEFAULT_POISON_PATTERN_U32, 5_000)
+                .expect("benchmark_registered_program");
+            assert_eq!(bench.op_count, 2);
+            assert_eq!(bench.timed_iters, 5);
 
             let out_bytes = replay.read_buffer(4, 0, Some(n * 4)).expect("read output");
             for i in 0..n {
@@ -1007,6 +1128,8 @@ mod tests {
             "packed",
             Some(&sk_hex),
             Some("superalloy-test"),
+            None,
+            None,
         )
         .unwrap_err();
         assert!(err.to_string().contains("VisionCapacity"), "got: {err}");
@@ -1022,6 +1145,8 @@ mod tests {
             "packed",
             Some(&sk_hex),
             Some("superalloy-test"),
+            None,
+            None,
         )
         .expect("export with duplicate payload bytes");
         assert_eq!(rep.payload_count, 1);

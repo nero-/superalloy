@@ -1,0 +1,328 @@
+{
+  "all_gates_passed": true,
+  "gates": {
+    "G1": {
+      "details": {
+        "alloys_pytest": {
+          "elapsed_ms": 6196.9,
+          "passed": true,
+          "summary": "45 passed in 6.01s"
+        },
+        "grain_4_artifact_gate": {
+          "elapsed_ms": 8276.9,
+          "passed": true,
+          "summary": "GRAIN 4-ARTIFACT GATE SUMMARY: 416 PASSED, 0 FAILED"
+        },
+        "grain_pytest": {
+          "elapsed_ms": 96.5,
+          "passed": true,
+          "summary": "7 passed in 0.02s"
+        },
+        "rust_crates_release_tests": {
+          "crucible": {
+            "elapsed_ms": 3955.1,
+            "passed": true,
+            "suites": [
+              "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s",
+              "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+            ]
+          },
+          "flux": {
+            "elapsed_ms": 68.3,
+            "passed": true,
+            "suites": [
+              "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+              "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+              "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+            ]
+          },
+          "forge": {
+            "elapsed_ms": 246.7,
+            "passed": true,
+            "suites": [
+              "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+              "test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s",
+              "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+            ]
+          },
+          "ingot": {
+            "elapsed_ms": 205.0,
+            "passed": true,
+            "suites": [
+              "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s",
+              "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+            ]
+          },
+          "lattice": {
+            "elapsed_ms": 70.7,
+            "passed": true,
+            "suites": [
+              "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+              "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+            ]
+          },
+          "quench": {
+            "elapsed_ms": 85.9,
+            "passed": true,
+            "suites": [
+              "test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s",
+              "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+              "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+              "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+              "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+            ]
+          },
+          "superalloy": {
+            "elapsed_ms": 111.5,
+            "passed": true,
+            "suites": [
+              "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+              "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+            ]
+          },
+          "superalloy-cli": {
+            "elapsed_ms": 65.1,
+            "passed": true,
+            "suites": [
+              "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+            ]
+          },
+          "temper": {
+            "elapsed_ms": 129.0,
+            "passed": true,
+            "suites": [
+              "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s",
+              "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+            ]
+          },
+          "temper-mgr": {
+            "elapsed_ms": 183.2,
+            "passed": true,
+            "suites": [
+              "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s",
+              "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+              "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+            ]
+          }
+        },
+        "superalloy_boundary_and_smelt_pytest": {
+          "elapsed_ms": 473.2,
+          "passed": true,
+          "summary": "19 passed in 0.26s"
+        }
+      },
+      "passed": true
+    },
+    "G2": {
+      "alignment_bytes": 16384,
+      "directory": {
+        "container_form": "directory",
+        "core_id_hex": "0709ca076143ba31189fd14850633c4c26fa7d51e71c38f021d7bbdc2f5360b7",
+        "deployments": 1,
+        "executable_resources": 2,
+        "resolved_completion_token_capacity": 8,
+        "verified": true
+      },
+      "packed": {
+        "container_form": "packed",
+        "core_id_hex": "9b59593e4c42599ac3a200fb3e2178e1a92c7ec114701a065454b8c4a60b7abd",
+        "deployments": 1,
+        "executable_resources": 2,
+        "resolved_completion_token_capacity": 8,
+        "verified": true
+      },
+      "passed": true,
+      "wrong_key_rejected": true
+    },
+    "G3": {
+      "cold_startup_ms": 38.8,
+      "linked_libraries": [
+        "/usr/lib/libc++.1.dylib",
+        "/System/Library/Frameworks/Metal.framework/Versions/A/Metal",
+        "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation",
+        "/usr/lib/libiconv.2.dylib",
+        "/usr/lib/libSystem.B.dylib",
+        "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+        "/usr/lib/libobjc.A.dylib"
+      ],
+      "metal_allocation_drift_bytes": 0,
+      "passed": true,
+      "residency_after_bytes": 13074432,
+      "residency_before_bytes": 13074432,
+      "steady_state_requests": 40,
+      "warm_startup_gate_ms": 2000.0,
+      "warm_startup_ms": 35.19,
+      "zero_libpython": true,
+      "zero_mtl4_compiler_at_serve": true
+    },
+    "G4": {
+      "arms": {
+        "bf16": {
+          "max_abs_logit_diff_vs_fp64": 0.01573,
+          "max_chunked_vs_full_diff": 0.01039,
+          "mean_kl_decode_vs_fp64": 7e-06,
+          "mean_kl_full_vs_fp64": 6e-06,
+          "null_row_0_immutable": true,
+          "top1_decode_agreement": 1.0,
+          "top1_full_agreement": 1.0
+        },
+        "mxfp4": {
+          "max_abs_logit_diff_vs_fp64": 0.42402,
+          "max_chunked_vs_full_diff": 0.01257,
+          "mean_kl_decode_vs_fp64": 0.004609,
+          "mean_kl_full_vs_fp64": 0.004127,
+          "null_row_0_immutable": true,
+          "top1_decode_agreement": 0.9375,
+          "top1_full_agreement": 0.8125
+        },
+        "qa8": {
+          "max_abs_logit_diff_vs_fp64": 0.3538,
+          "max_chunked_vs_full_diff": 0.02845,
+          "mean_kl_decode_vs_fp64": 0.00295,
+          "mean_kl_full_vs_fp64": 0.002523,
+          "null_row_0_immutable": true,
+          "top1_decode_agreement": 1.0,
+          "top1_full_agreement": 0.875
+        }
+      },
+      "inactive_row_7_byte_immutable": true,
+      "mixed_coscheduled_decode_max_err": 0.011892,
+      "null_row_0_byte_immutable": true,
+      "passed": true,
+      "philox_b1_vs_b4_bit_identical": true,
+      "philox_trajectory_steps": 12,
+      "philox_trajectory_tokens": [
+        960,
+        163,
+        748,
+        351,
+        851,
+        75,
+        748,
+        907,
+        234,
+        368,
+        641,
+        148
+      ],
+      "poison_pattern": "0x7FC0_DEAD",
+      "snapshot_restore_resume_max_err": 0.0,
+      "transitions_verified": [
+        "Init",
+        "Prefill",
+        "TerminalPrefill",
+        "Decode",
+        "Mixed",
+        "Snapshot",
+        "Restore",
+        "Resume"
+      ]
+    },
+    "G5": {
+      "blake2b_checksum_verified": true,
+      "f_nocache_nvme_spilled_bytes": 132608,
+      "forge_gdsf_compact_ancestor_2waiter_cancel_passed": true,
+      "original_page_id": 2,
+      "original_state_row": 1,
+      "passed": true,
+      "restored_page_id": 9,
+      "restored_state_row": 4,
+      "restored_vs_unevicted_decode_max_diff": 0.0,
+      "restored_vs_unevicted_resume_max_diff": 0.0,
+      "temper_rust_suite_passed": true
+    },
+    "G6": {
+      "anthropic_count_tokens": 33,
+      "anthropic_messages_verified": true,
+      "auth_401_verified": true,
+      "chat_completions_json_verified": true,
+      "chat_completions_sse_verified": true,
+      "grammar_prefix_valid": true,
+      "passed": true,
+      "responses_sse_verified": true,
+      "responses_websocket_events": [
+        "response.created",
+        "response.output_text.delta",
+        "response.output_text.delta",
+        "response.output_text.delta",
+        "response.output_text.delta",
+        "response.output_text.delta",
+        "response.output_text.delta",
+        "response.completed"
+      ],
+      "startup_ms": 57.3,
+      "superalloy_constrained_max_inflight": 1,
+      "temperature_zero_400_verified": true,
+      "utf8_retraction_free_verified": true
+    },
+    "G7": {
+      "forge_fail_stop_test_ms": 155.2,
+      "forge_poison_fail_stop_500_health_503_verified": true,
+      "passed": true,
+      "sigterm_drain_gate_ms": 5000.0,
+      "sigterm_drain_ms": 10.6,
+      "sigterm_exit_code": 0
+    },
+    "G8": {
+      "arms": {
+        "mxfp4": {
+          "cb_count": 3,
+          "decode_tok_per_s": 91.93,
+          "effective_bw_gbs": 274.52,
+          "export_seconds": 6.64,
+          "gpu_median_ms": 10.878,
+          "gpu_p95_ms": 11.158,
+          "hidden_size": 2560,
+          "host_encode_median_us": 86.88,
+          "host_encode_p95_us": 117.5,
+          "intermediate_size": 9728,
+          "layers": 36,
+          "op_count": 579,
+          "ops_per_cb_split": 250,
+          "residency_gib": 2.825,
+          "roofline_ceiling_gbs": 297.9,
+          "roofline_pct": 92.15,
+          "vocab_size": 151936,
+          "weight_bytes_per_step": 2986113024,
+          "zero_jit_archive": true
+        },
+        "qa8": {
+          "cb_count": 3,
+          "decode_tok_per_s": 87.07,
+          "effective_bw_gbs": 269.36,
+          "export_seconds": 6.75,
+          "gpu_median_ms": 11.486,
+          "gpu_p95_ms": 11.533,
+          "hidden_size": 2560,
+          "host_encode_median_us": 86.75,
+          "host_encode_p95_us": 100.58,
+          "intermediate_size": 9728,
+          "layers": 36,
+          "op_count": 579,
+          "ops_per_cb_split": 250,
+          "residency_gib": 2.926,
+          "roofline_ceiling_gbs": 297.9,
+          "roofline_pct": 90.42,
+          "vocab_size": 151936,
+          "weight_bytes_per_step": 3093755904,
+          "zero_jit_archive": true
+        }
+      },
+      "passed": true
+    }
+  },
+  "gates_executed": [
+    "G1",
+    "G2",
+    "G3",
+    "G4",
+    "G5",
+    "G6",
+    "G7",
+    "G8"
+  ],
+  "milestone": "M1",
+  "stage": "Stage 0 (Qwen3-4B)",
+  "timestamp_utc": "2026-12-14T12:22:00.937717+00:00",
+  "total_elapsed_seconds": 51.95
+}

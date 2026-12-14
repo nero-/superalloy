@@ -91,6 +91,8 @@ class PreparedBuildArtifacts:
     weight_payloads: Mapping[str, bytes] = field(default_factory=dict)
     inspection_summary: Mapping[str, Any] = field(default_factory=dict)
     kernel_sources: Sequence[Mapping[str, Any]] = ()
+    program_bundle: Mapping[str, Any] | None = None
+    frontend_assets: Mapping[str, bytes] = field(default_factory=dict)
     signing_key_hex: str | None = None
     publisher_id: str | None = None
 
@@ -501,6 +503,14 @@ class RuntimeCoreExporter:
                 crucible_payload["allocations"] = [
                     r.to_dict() for r in storage.exportable_allocations()
                 ]
+                program_bundle_json = (
+                    json.dumps(artifacts.program_bundle, sort_keys=True)
+                    if artifacts.program_bundle is not None
+                    else None
+                )
+                frontend_assets = (
+                    dict(artifacts.frontend_assets) if artifacts.frontend_assets else None
+                )
                 export_meta = dict(
                     self._crucible.export_ingot(
                         json.dumps(crucible_payload, sort_keys=True),
@@ -510,6 +520,8 @@ class RuntimeCoreExporter:
                         output_format.value,
                         resolved_signing_key,
                         resolved_publisher_id,
+                        program_bundle_json,
+                        frontend_assets,
                     )
                 )
                 out_path = Path(export_meta["output_path"])

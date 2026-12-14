@@ -804,26 +804,33 @@ fn upload_plan_inputs(
                 )?;
             }
             ValueSource::GrammarMask => {
-                if let Some(first_lane) = plan.lanes.first() {
-                    if let Some(st) = streams.get(&first_lane.request_id) {
-                        if let Some(grammar) = &st.grammar {
-                            let mask = grammar.compute_token_mask(tokenizer);
-                            let bytes: Vec<u8> =
-                                mask.iter().flat_map(|w| w.to_le_bytes()).collect();
-                            let max_len = executor
-                                .model()
-                                .allocation(binding.allocation_id)
-                                .map(|a| a.buffer.len().saturating_sub(binding.byte_offset as usize))
-                                .unwrap_or(0);
-                            let write_len = bytes.len().min(max_len);
-                            if write_len > 0 {
-                                executor.stage_input_write(
-                                    binding.allocation_id,
-                                    binding.byte_offset,
-                                    &bytes[..write_len],
-                                )?;
-                            }
-                        }
+                let max_len = executor
+                    .model()
+                    .allocation(binding.allocation_id)
+                    .map(|a| a.buffer.len().saturating_sub(binding.byte_offset as usize))
+                    .unwrap_or(0);
+                if max_len > 0 {
+                    let mask_bytes: Vec<u8> = if let Some(grammar) = plan
+                        .lanes
+                        .first()
+                        .and_then(|l| streams.get(&l.request_id))
+                        .and_then(|st| st.grammar.as_ref())
+                    {
+                        grammar
+                            .compute_token_mask(tokenizer)
+                            .iter()
+                            .flat_map(|w| w.to_le_bytes())
+                            .collect()
+                    } else {
+                        vec![0xFFu8; tokenizer.vocab_size().div_ceil(32) * 4]
+                    };
+                    let write_len = mask_bytes.len().min(max_len);
+                    if write_len > 0 {
+                        executor.stage_input_write(
+                            binding.allocation_id,
+                            binding.byte_offset,
+                            &mask_bytes[..write_len],
+                        )?;
                     }
                 }
             }
