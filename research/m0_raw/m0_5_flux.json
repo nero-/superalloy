@@ -1,0 +1,118 @@
+{
+  "host": {
+    "physical_memory_bytes": 68719476736,
+    "page_size_bytes": 16384,
+    "cpu_logical_cores": 18,
+    "cpu_physical_cores": 18,
+    "p_core_count": 6,
+    "e_core_count": 12,
+    "cpu_brand": "Apple M5 Pro",
+    "hw_model": "Mac17,9",
+    "macos_product_version": "27.2.1",
+    "macos_build": "26B131",
+    "kernel_release": "27.2.0"
+  },
+  "test_file_bytes": 1073741824,
+  "sequential_write": {
+    "direction": "write",
+    "total_bytes": 1073741824,
+    "wave_bytes": 2097152,
+    "elapsed_ms": 157.021458,
+    "bandwidth_gb_s": 6.8381852880260485,
+    "checksum": 17900677086702469120
+  },
+  "sequential_read": {
+    "direction": "read",
+    "total_bytes": 1073741824,
+    "wave_bytes": 2097152,
+    "elapsed_ms": 99.252208,
+    "bandwidth_gb_s": 10.818316747169998,
+    "checksum": 17900677086702469120
+  },
+  "random_gathers": [
+    {
+      "workers": 1,
+      "block_bytes": 16384,
+      "total_ops": 2048,
+      "total_bytes": 33554432,
+      "elapsed_ms": 128.942792,
+      "iops": 15883.012677436052,
+      "bandwidth_mb_s": 248.17207308493832,
+      "latency_us_median": 61.708,
+      "latency_us_p95": 78.75,
+      "latency_us_p99": 84.333
+    },
+    {
+      "workers": 2,
+      "block_bytes": 16384,
+      "total_ops": 2048,
+      "total_bytes": 33554432,
+      "elapsed_ms": 66.185958,
+      "iops": 30943.11938493056,
+      "bandwidth_mb_s": 483.48624038954,
+      "latency_us_median": 62.0,
+      "latency_us_p95": 81.875,
+      "latency_us_p99": 90.667
+    },
+    {
+      "workers": 4,
+      "block_bytes": 16384,
+      "total_ops": 2048,
+      "total_bytes": 33554432,
+      "elapsed_ms": 35.305457999999994,
+      "iops": 58008.02810715556,
+      "bandwidth_mb_s": 906.3754391743056,
+      "latency_us_median": 65.917,
+      "latency_us_p95": 89.625,
+      "latency_us_p99": 103.25
+    },
+    {
+      "workers": 1,
+      "block_bytes": 65536,
+      "total_ops": 2048,
+      "total_bytes": 134217728,
+      "elapsed_ms": 182.135584,
+      "iops": 11244.3705673681,
+      "bandwidth_mb_s": 702.7731604605062,
+      "latency_us_median": 89.292,
+      "latency_us_p95": 102.792,
+      "latency_us_p99": 110.041
+    },
+    {
+      "workers": 2,
+      "block_bytes": 65536,
+      "total_ops": 2048,
+      "total_bytes": 134217728,
+      "elapsed_ms": 94.863334,
+      "iops": 21588.952376478777,
+      "bandwidth_mb_s": 1349.3095235299236,
+      "latency_us_median": 90.45899999999999,
+      "latency_us_p95": 117.167,
+      "latency_us_p99": 128.209
+    },
+    {
+      "workers": 4,
+      "block_bytes": 65536,
+      "total_ops": 2048,
+      "total_bytes": 134217728,
+      "elapsed_ms": 54.054792,
+      "iops": 37887.48276008536,
+      "bandwidth_mb_s": 2367.967672505335,
+      "latency_us_median": 100.417,
+      "latency_us_p95": 140.417,
+      "latency_us_p99": 161.625
+    }
+  ],
+  "mmap_probe": {
+    "total_bytes": 1073741824,
+    "page_aligned_16k": true,
+    "mmap_checksum": 17900677086702469120,
+    "checksum_matches_direct_read": true,
+    "scan_elapsed_ms": 344.71554199999997,
+    "scan_bandwidth_gb_s": 3.1148633965566894,
+    "rss_before_bytes": 4784128,
+    "rss_after_scan_bytes": 1078525952,
+    "rss_after_release_bytes": 4784128,
+    "page_cache_release_ok": true
+  }
+}

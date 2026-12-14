@@ -1,0 +1,159 @@
+{
+  "benchmark": "m0_1_uma_bandwidth",
+  "device": {
+    "name": "Apple M5 Pro",
+    "supports_metal4": true,
+    "supports_apple10_nax": true,
+    "recommended_max_working_set_bytes": 55662788608,
+    "max_buffer_length": 41747087360,
+    "timestamp_frequency_hz": 24000000
+  },
+  "warmup": 10,
+  "iters": 100,
+  "results": [
+    {
+      "op": "write",
+      "size_mib": 64,
+      "traffic_bytes": 67108864,
+      "residency_allocated_bytes": 134381568,
+      "median_ms": 0.296687,
+      "p95_ms": 0.623012,
+      "min_ms": 0.255292,
+      "median_gbps": 226.194,
+      "p95_gbps": 107.717,
+      "max_gbps": 262.871
+    },
+    {
+      "op": "read",
+      "size_mib": 64,
+      "traffic_bytes": 67108864,
+      "residency_allocated_bytes": 134381568,
+      "median_ms": 0.227458,
+      "p95_ms": 0.28296,
+      "min_ms": 0.2255,
+      "median_gbps": 295.038,
+      "p95_gbps": 237.167,
+      "max_gbps": 297.6
+    },
+    {
+      "op": "copy",
+      "size_mib": 64,
+      "traffic_bytes": 134217728,
+      "residency_allocated_bytes": 134381568,
+      "median_ms": 0.481125,
+      "p95_ms": 0.484988,
+      "min_ms": 0.479708,
+      "median_gbps": 278.966,
+      "p95_gbps": 276.745,
+      "max_gbps": 279.79
+    },
+    {
+      "op": "write",
+      "size_mib": 256,
+      "traffic_bytes": 268435456,
+      "residency_allocated_bytes": 537034752,
+      "median_ms": 1.06375,
+      "p95_ms": 1.11362,
+      "min_ms": 1.05721,
+      "median_gbps": 252.348,
+      "p95_gbps": 241.048,
+      "max_gbps": 253.91
+    },
+    {
+      "op": "read",
+      "size_mib": 256,
+      "traffic_bytes": 268435456,
+      "residency_allocated_bytes": 537034752,
+      "median_ms": 0.901125,
+      "p95_ms": 0.906952,
+      "min_ms": 0.898833,
+      "median_gbps": 297.889,
+      "p95_gbps": 295.975,
+      "max_gbps": 298.649
+    },
+    {
+      "op": "copy",
+      "size_mib": 256,
+      "traffic_bytes": 536870912,
+      "residency_allocated_bytes": 537034752,
+      "median_ms": 1.94612,
+      "p95_ms": 1.95786,
+      "min_ms": 1.93962,
+      "median_gbps": 275.867,
+      "p95_gbps": 274.214,
+      "max_gbps": 276.791
+    },
+    {
+      "op": "write",
+      "size_mib": 1024,
+      "traffic_bytes": 1073741824,
+      "residency_allocated_bytes": 2147647488,
+      "median_ms": 4.89283,
+      "p95_ms": 5.33176,
+      "min_ms": 4.35496,
+      "median_gbps": 219.452,
+      "p95_gbps": 201.386,
+      "max_gbps": 246.556
+    },
+    {
+      "op": "read",
+      "size_mib": 1024,
+      "traffic_bytes": 1073741824,
+      "residency_allocated_bytes": 2147647488,
+      "median_ms": 3.71492,
+      "p95_ms": 4.123,
+      "min_ms": 3.60846,
+      "median_gbps": 289.035,
+      "p95_gbps": 260.428,
+      "max_gbps": 297.562
+    },
+    {
+      "op": "copy",
+      "size_mib": 1024,
+      "traffic_bytes": 2147483648,
+      "residency_allocated_bytes": 2147647488,
+      "median_ms": 7.92646,
+      "p95_ms": 8.027,
+      "min_ms": 7.8905,
+      "median_gbps": 270.926,
+      "p95_gbps": 267.532,
+      "max_gbps": 272.161
+    },
+    {
+      "op": "write",
+      "size_mib": 4096,
+      "traffic_bytes": 4294967296,
+      "residency_allocated_bytes": 8590098432,
+      "median_ms": 21.4689,
+      "p95_ms": 21.7341,
+      "min_ms": 21.1615,
+      "median_gbps": 200.056,
+      "p95_gbps": 197.614,
+      "max_gbps": 202.961
+    },
+    {
+      "op": "read",
+      "size_mib": 4096,
+      "traffic_bytes": 4294967296,
+      "residency_allocated_bytes": 8590098432,
+      "median_ms": 16.0834,
+      "p95_ms": 16.8487,
+      "min_ms": 14.9771,
+      "median_gbps": 267.043,
+      "p95_gbps": 254.914,
+      "max_gbps": 286.769
+    },
+    {
+      "op": "copy",
+      "size_mib": 4096,
+      "traffic_bytes": 8589934592,
+      "residency_allocated_bytes": 8590098432,
+      "median_ms": 31.8094,
+      "p95_ms": 31.9225,
+      "min_ms": 31.7509,
+      "median_gbps": 270.044,
+      "p95_gbps": 269.087,
+      "max_gbps": 270.541
+    }
+  ]
+}

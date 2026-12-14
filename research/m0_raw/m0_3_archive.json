@@ -1,0 +1,35 @@
+{
+  "mode": "replay",
+  "device_name": "Apple M5 Pro",
+  "archive_path": "/var/folders/yp/1dp9vhqs32b82ykctcjjds1c0000gn/T/tmp.XUUQR9UdNg/m0.mtl4archive",
+  "archive_bytes": 83152,
+  "archive_open_ms": 0.155042,
+  "zero_msl_zero_compiler": true,
+  "pipelines": [
+    {
+      "name": "vec_add_f32",
+      "label": "m0.vec_add_f32",
+      "load_ms": 0.215,
+      "bit_exact_match": true,
+      "output_bytes": 16384
+    },
+    {
+      "name": "bf16_matmul2d",
+      "label": "m0.bf16_matmul2d",
+      "load_ms": 0.0385,
+      "bit_exact_match": true,
+      "output_bytes": 16384
+    },
+    {
+      "name": "mxfp4_inline_matmul2d",
+      "label": "m0.mxfp4_inline_matmul2d",
+      "load_ms": 0.026125000000000002,
+      "bit_exact_match": true,
+      "output_bytes": 16384
+    }
+  ],
+  "mean_pso_load_ms": 0.09320833333333334,
+  "max_pso_load_ms": 0.215,
+  "passed_load_latency_gate_0_5ms": true,
+  "all_bit_exact": true
+}

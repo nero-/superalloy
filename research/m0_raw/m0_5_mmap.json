@@ -1,0 +1,15 @@
+{
+  "device_name": "Apple M5 Pro",
+  "file_bytes": 1073741824,
+  "page_aligned_16k": true,
+  "residency_allocated_bytes": 1073872896,
+  "cpu_checksum": 576456944219324416,
+  "gpu_checksum": 576456944219324416,
+  "checksum_exact_match": true,
+  "gpu_read_us": 5070.791666666667,
+  "gpu_read_bandwidth_gb_s": 211.75033300191456,
+  "rss_before_bytes": 14860288,
+  "rss_during_gpu_bytes": 15450112,
+  "rss_after_release_bytes": 15466496,
+  "page_cache_release_ok": true
+}
