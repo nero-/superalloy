@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "superalloy-crucible"
+version = "0.1.0"
+description = "PyO3 preparation bridge for superalloy: Metal 4 archive bundler, 16 KiB ingot exporter, and qualification replay"
+requires-python = ">=3.12"
+
+[tool.maturin]
+manifest-path = "Cargo.toml"
+module-name = "superalloy_crucible"
+features = ["extension-module", "qualification"]
