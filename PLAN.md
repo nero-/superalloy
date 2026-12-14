@@ -1,9 +1,9 @@
 # superalloy — 1:1 Hyperflare Architecture for Apple Silicon (Metal 4)
 
-Updated 2026-12-14. Reconciles all November 2026 research (`research/SYNC-2026-12.md`) with:
-1. Full 1:1 architectural and feature parity with **`NVIDIA/hyperflare-inference`** (through `#979`), **`local-inference-lab/hyperflare-recipes`** (through `#324`), and **`local-inference-lab/flashinfer`** (through `#339`) under **`superalloy`'s own materials-engineering taxonomy**.
-2. Verified **macOS 27.2.1 Metal 4 SDK** capabilities on the local testbed (**Apple M5 Pro, 20-core GPU, 64 GB unified memory, Metal 4**), including native multi-plane `MTLTensor` `UE8M0` block-32 scales (**OCP MXFP4 / MXFP8**) and native `matmul2d` `FP4×FP4`, `FP16×FP4`, `FP8×FP8`, `FP16×FP8`, `INT8×INT4`, `BF16×INT4`, and `INT8×INT2` operands.
-3. Adversarial corrections from `research/metal-kernel-review/VERDICT.md` (notably why NVFP4 is sub-optimal as a native Mac weight format and why **OCP MXFP4/MXFP8 + signed INT4 `QA8`** are Mac's ideal formats).
+Updated 2026-12-14 (Principal-Architect Review & M0/M1 Execution Spec). Reconciles all November 2026 research (`research/SYNC-2026-12.md`) with:
+1. Full 1:1 architectural, runtime-ABI, and feature parity with **`NVIDIA/hyperflare-inference`** (through `#979`), **`local-inference-lab/hyperflare-recipes`** (through `#324`), and **`local-inference-lab/flashinfer`** (through `#339`) under **`superalloy`'s materials-engineering taxonomy**.
+2. Silicon-verified **macOS 27.2.1 Metal 4 + MSL 4.1 (`MTLLanguageVersion4_1`) SDK** contracts on the local testbed (**Apple M5 Pro, 20-core GPU, 64 GB unified memory**), including native multi-plane `MTLTensor` & inline `tensor_blockwise` `UE8M0` block-32 scales (**OCP MXFP4 / MXFP8**), `<metal_packed_numeric>` hardware `pack`/`unpack` intrinsics, `MPPTensorOpsMatMul2d` (`FP4×FP4`, `FP16×FP4`, `FP8×FP8`, `FP16×FP8`, `INT8×INT4`, `BF16×INT4`, `INT8×INT2`), and zero-source / zero-JIT fat `MTL4Archive` pipeline loading.
+3. Adversarial corrections from `research/metal-kernel-review/VERDICT.md`, numerical range/stride laws verified on M5 Pro hardware, and unambiguous M0/M1 specifications ready for immediate implementation.
 
 ---
 
@@ -27,117 +27,183 @@ Five invariants enforce the flat curve (each measured per context length, never 
 
 ---
 
-## 2. Materials-Engineering Architecture & Language Stack (1:1 Hyperflare Mirror)
+## 2. Materials-Engineering Architecture, 3-Repo Split & Invariants
 
-Hyperflare's core insight is **ownership and contract separation**: *Python prepares; Rust serves; native GPU code executes prepared contracts with zero steady-state allocation or compilation.* Every subsystem maps 1:1 to its Hyperflare counterpart under a succinct metallurgy theme:
+Hyperflare's core insight is **ownership and contract separation**: *Python prepares; Rust serves; native GPU code executes prepared contracts with zero steady-state allocation or compilation.* Every subsystem maps 1:1 to its Hyperflare counterpart:
 
-| `superalloy` Component | Hyperflare Equivalent | Language | Responsibility |
-|---|---|---|---|
-| **`superalloy`** (`superalloy` / `superalloy-cli`) | `flare` / `flare-cli` | **Rust** | Application library & CLI (`run`, `export`, `inspect`, `sign`, `doctor`, `models`, `lattice`), parallel HTTP/2 Hub downloads, hardlinked `.verified` core cache, publisher trust store. |
-| **`smelt`** (`smelt/`) | `ignition` | **Python 3.12+** | Model-independent preparation orchestrator: planning, checkpoint inspection, kernel tuning, `CoreStorage` lifetime planning, MSL 4 compilation via `MTL4Compiler`, `MTL4Archive` binary serialization, static `Program` capture, signed `ingot` export. |
-| **`alloys`** (`alloys/`) | `hyperflare-recipes` | **Python** | Model recipes (math, checkpoint mapping, state layouts, controllers, speculative wiring, qualification references) and reusable Metal 4 operator compositions. Kept strictly out of core `smelt`. |
-| **`crucible`** (`crucible/`) | `heliopause` | **Rust (PyO3)** | Preparation bridge: deterministic storage allocator, constructive LCM payload assembler, `MTL4Archive` bundler, Ed25519 core signing. |
-| **`ingot`** (`ingot/`) | `runtime_core` / `ModelContract` | **Rust + Protobuf** | Signed 16 KiB-aligned `.safetensors` runtime core format, versioned Protobuf `PreparedContract` validator, payload descriptors, and embedded `MTL4Archive` pipeline binaries. |
-| **`forge`** (`forge/`) | `helios` | **Rust** | Zero-Python serving runtime: contract loader, GDSF-clock paged KV + `ContinuationPool`, useful-work scheduler, double-buffered replay loop, byte-exact streaming parser, strict tool grammars, HTTP/SSE/WebSocket frontend. |
-| **`quench`** (`quench/`) | `helios` CUDA driver shim | **ObjC++20 / C-ABI** | Narrow (~1–2k LOC) static library wrapping macOS 27 `MTL4Device`, `MTL4CommandQueue`, `MTL4CommandAllocator`, `MTL4CommandBuffer`, `MTL4ArgumentTable`, `MTL4Archive`, `MTLTensor`, `MTLResidencySet`, and `MTLSharedEvent`. Zero ObjC overhead on hot loops. |
-| **`grain`** (`grain/`) | `flashinfer` / `b12x` / Triton | **MSL 4 + MPP** | Native Metal Shading Language 4 & `MetalPerformancePrimitives` (`matmul2d`, `tensor_blockwise`) GPU kernel library. Every kernel passes the 4-artifact `metal-kernel` gate before merge. |
-| **`temper`** (`temper/` + `temper-mgr/`) | `selene` / `selene-manager` | **Rust** | Tiered prefix-cache store: zero-copy unified-RAM page retention + content-addressed `F_NOCACHE` NVMe disk tier + optional cross-process shared pool (`temper-mgr`). |
-| **`flux`** (`flux/`) | `eos` | **Rust** | Host OS primitives (`mmap`, `F_NOCACHE`, file locks, P/Super-core thread pinning, `recommendedMaxWorkingSetSize` probing). |
-| **`lattice`** (`lattice/`) | `orbit` + `roce` | **Rust** | Multi-Mac signed-grant control plane and Thunderbolt 5 RDMA / JACCL collective transport (TP2/TP4). |
+| `superalloy` Component | Repo | Hyperflare Equivalent | Language | Responsibility |
+|---|---|---|---|---|
+| **`superalloy`** (`superalloy` / `superalloy-cli`) | `superalloy` | `flare` / `flare-cli` | **Rust** | Application library & CLI (`run`, `export`, `inspect`, `sign`, `trust`, `doctor`, `models`, `lattice`), parallel HTTP/2 Hub downloads, hardlinked `.verified` core cache, publisher trust store. |
+| **`smelt`** (`smelt/`) | `superalloy` | `ignition` | **Python 3.12+** | Recipe-free preparation orchestrator: planning, checkpoint inspection, kernel autotuning, `CoreStorage` lifetime planning, MSL 4.1 compilation via `MTL4Compiler`, `MTL4Archive` serialization, static `Program` capture, signed `ingot` export, and the 13 `forge`-ABI interface modules. |
+| **`alloys`** (`alloys/`) | `alloys` | `hyperflare-recipes` | **Python 3.12+** | Official model recipes (math, checkpoint mapping, `ContinuationPool` layouts, controllers, speculative wiring, model-card sampling defaults), reusable Metal 4 operator compositions (`alloys/components/`), references, and qualification suites (`qualify/`). |
+| **`crucible`** (`crucible/`) | `superalloy` | `heliopause` | **Rust (PyO3)** | CPython extension (`superalloy_crucible`): preparation storage allocator, `MTL4Compiler` / `MTL4Archive` bundler, constructive LCM 16 KiB payload assembler, Ed25519 core signer, and `qualification`-gated native replay diagnostics. |
+| **`ingot`** (`ingot/`) | `superalloy` | `runtime_core` / `core` | **Rust + Protobuf** | Signed 16 KiB-aligned `.safetensors` runtime core format (directory & packed forms), versioned Protobuf `ServingContract` / `PreparedContract` validator, payload descriptors, symbolic relocations, and embedded `MTL4Archive` fat binaries. |
+| **`forge`** (`forge/`) | `superalloy` | `helios` | **Rust** | Zero-Python serving runtime: contract loader, GDSF-clock `PrefixCheckpointCache` + `ContinuationPool`, useful-work scheduler, double-buffered replay executor, byte-exact streaming parser, `llguidance` tool grammars, Axum HTTP/SSE/WebSocket frontend. |
+| **`quench`** (`quench/`) | `superalloy` | `helios` CUDA driver shim | **ObjC++20 / C-ABI + Rust** | Narrow (~1.5k LOC) static HAL wrapping macOS 27 `MTLDevice`, `MTL4CommandQueue`, `MTL4CommandAllocator`, `MTL4CommandBuffer`, `MTL4ComputeCommandEncoder`, `MTL4ArgumentTable`, `MTL4Compiler`, `MTL4PipelineDataSetSerializer`, `MTL4Archive`, `MTLTensor`, `MTLResidencySet`, `MTLSharedEvent`, and `MTL4CounterHeap`. Batched C-ABI step encoding with zero per-dispatch FFI overhead. |
+| **`grain`** (`grain/`) | `grain` | `flashinfer` / `b12x` | **MSL 4.1 + MPP + Python** | Leaf GPU kernel library: MSL 4.1 & `MetalPerformancePrimitives` (`matmul2d`, `tensor_blockwise`, `<metal_packed_numeric>`), kernel parameter ABI headers, Python specialization catalog, and standalone 4-artifact `metal-kernel` gate harness. |
+| **`temper`** (`temper/` + `temper-mgr/`) | `superalloy` | `selene` / `selene-manager` | **Rust** | Tiered prefix-cache store: zero-copy unified-RAM retention + content-addressed `F_NOCACHE` NVMe disk tier + optional cross-process shared pool (`temper-mgr`). Zero Metal dependency inside `temper`. |
+| **`flux`** (`flux/`) | `superalloy` | `eos` | **Rust** | Host OS primitives (`mmap`, `fcntl(F_NOCACHE)`, `preadv`, `flock`, `mlock`, QoS / P-core thread pinning, `recommendedMaxWorkingSetSize` probing, clean page-cache release). |
+| **`lattice`** (`lattice/`) | `superalloy` | `orbit` + `roce` | **Rust** | Multi-Mac signed-grant control plane and Thunderbolt 5 RDMA / JACCL collective transport (TP2/TP4). |
 
-### Non-Negotiable Architectural Invariants (Ported Verbatim from Hyperflare)
-1. **Zero Python at serving time.** `superalloy run INGOT` links `forge` + `quench` + `temper` + `flux` only. Diagnostic `smelt debug-serve --direct [--eager]` exists solely for qualification and fault isolation—never for serving or comparative benchmarks.
-2. **`PreparedContract` is validated data, never a policy switch.** No `supports_*` / `can_*` booleans or per-model branches inside `forge`. Core `smelt/components/` is strictly bounded to the 14 `forge`-ABI interfaces (`capacity`, `collectives`, `completion`, `engram`, `sampling`, `logprobs`, `ngram_delivery`, `readiness`, `state`, `state_transfer`, `vision_delivery`, `vision_state`, `async_transfer`).
-3. **Fail in `smelt`, never silently degrade in `forge`.** Unsupported capacities, shapes, quant contracts, OS/GPU-family mismatches, or memory overcommit fail before GPU allocation.
-4. **Explicit 4-class storage lifetimes (`CoreStorage`).** Separate: (a) persistent weights, (b) `retained_storage` (cross-program barriers, CSF scratch, collective buffers), (c) `ScratchArena` (program-local temporaries, strip-packed), and (d) `transient` (disposable setup). Zero steady-state `MTLBuffer` allocation.
-5. **No environment-variable behavior toggles.** Every option lives in the alloy declaration, config file, or CLI flag so every prepared `ingot` and benchmark receipt is self-describing.
-6. **Backward-compatible versioned `ingot` cores.** Protobuf additions default cleanly; validate actual capabilities and layouts rather than gating on an ABI integer.
+### Three-Repository Acyclic Dependency DAG & Boundary Enforcement
+
+```
+grain (leaf: MSL 4.1 + MPP kernels, C-ABI param headers, Python catalog, 4-artifact gate harness)
+  ▲
+  ├── superalloy (Python smelt[prepare] imports grain & superalloy_crucible;
+  │               Rust forge/ingot/quench/temper/flux/lattice have ZERO Python, grain, or alloys dependency)
+  ▲
+  └── alloys (depends on smelt[prepare], superalloy_crucible, and grain;
+              exposes recipe-enabled CLI by passing Recipe tuples to smelt.cli.main(recipes=...))
+```
+
+Enforced in CI by `superalloy/tests/preparation/test_core_boundary.py` (1:1 mirror of Hyperflare's `test_core_boundary.py`):
+1. **`grain` imports neither `superalloy` nor `alloys`.** Its 4-artifact gate harness compiles and runs kernels directly against `Metal.framework` so kernel verification never forms a cycle with `smelt` or `quench`.
+2. **`smelt` never imports `alloys` or `qualify`**, contains no `smelt/recipes/` directory, and implements no plugin discovery framework.
+3. **`smelt/components/` contains strictly the 13 `forge`-ABI runtime interface modules** (plus `__init__.py`):
+   `capacity`, `collectives`, `completion`, `engram`, `grain_sampling` (mirroring `flashinfer_sampling`), `logprobs`, `ngram_delivery`, `readiness`, `sampling`, `state`, `state_transfer`, `vision_delivery`, `vision_state`.
+   All model operators (projections, MoE, attention, MLA, QSA, GDN, PLE, mHC, RoPE, norms, speculative drafting) live in `alloys/components/`.
+4. **Rust crates (`forge`, `ingot`, `crucible`, `quench`, `temper`, `flux`, `lattice`, `superalloy`) contain zero references to `alloys` or recipe names.**
+
+### Non-Negotiable Architectural Invariants (1:1 Hyperflare Fidelity)
+
+1. **Zero Python at serving time.** `superalloy run INGOT` links `forge` + `ingot` + `quench` + `temper` + `flux` + `lattice` only—no `libpython`, no `MTL4Compiler`, no shader source strings. Diagnostic `smelt debug-serve [--direct [--eager]]` (using `crucible`'s `qualification` feature for native in-process replay, or `--direct` for Python scheduling) exists solely for fault isolation and qualification—never for serving or comparative benchmarks.
+2. **`PreparedContract` is validated data, never a policy switch.** No `supports_*` / `can_*` booleans, model-name enums, callbacks, or per-model branches inside `forge`. Tool parsers, reasoning parsers, image preprocessors, and image layouts use four independent typed enum selectors (enum `0` = unspecified, rejected) that never select scheduling, cache policy, text packing, or completion rules.
+3. **Fail in `smelt` or admission, never silently degrade in `forge`.** Unsupported capacities, shapes, quant contracts, GPU-family mismatches, or memory overcommit fail deterministically before GPU execution. Steady-state serving performs **zero `MTLBuffer`/`MTLHeap` allocations, zero shader compilation, and zero program recapture**.
+4. **Explicit 4-class `CoreStorage` lifetimes + 2 runtime-sized cache groups + symbolic Metal relocations:**
+   - **Preparation/fixed classes:** (a) `PersistentWeights` (16 KiB-aligned immutable weights & rotary/metadata tables), (b) `RetainedStorage` (cross-program state, split-K/W4A16 barriers, expanded CSF scratch, collective buffers, startup-tuned outputs, persistent request-slot state), (c) `ScratchArena` (program-local temporaries, 256-byte aligned, 1D strip-packed, cleared on export and poisoned during qualification), and (d) `Transient` (disposable loading/autotuning pools retired and page-cache-dropped before final sizing).
+   - **Runtime-sized dynamic groups (`Sizing`):** `STATE_ROWS` (1 allocation per rank: `ContinuationPool`) and `KV_PAGES` (1+ page planes per rank). Sized once at `forge` load time after fixed resources load, leaving `reserve_bytes` + a 64 MiB Metal driver margin and requiring `>= 8,192` cached tokens per active request.
+   - **Symbolic Metal address binding (critical CUDA→Metal rule):** Because Metal assigns `MTLBuffer.gpuAddress` dynamically per process (no fixed-address `cuMemAddressReserve`), `ingot` programs encode all buffer bindings symbolically as `(AllocationId, byte_offset)` (and tensor bindings as `TensorDescId`), rebased once at `NativeModel::load` onto live `MTLBuffer.gpuAddress` / `MTLTensor.gpuResourceID`. Raw process-local pointers inside persistent buffers are forbidden unless declared in `Allocation.relocations` (`TypedRelocation` 64-bit pointer patch applied before replay).
+5. **Poisoned-executor fail-stop & unconfirmed-drain retention.** Worker recovery is unsupported. Any `MTL4CommandQueueError` (`Timeout`, `OutOfMemory`, `AccessRevoked`, `NotPermitted`, `Internal`), invalid completion record, rank consensus mismatch, or worker panic transitions the executor permanently to `Poisoned`: active and new requests fail cleanly (`HTTP 500` or terminal SSE `error` without `[DONE]`; `/health` reports unhealthy). If GPU completion via `MTLSharedEvent` cannot be confirmed within the shutdown drain deadline, `NativeResources` intentionally retains all `MTLBuffer`s, `MTLHeap`s, `MTLResidencySet`s, and `MTLDevice` handles until process exit.
+6. **No environment-variable behavior toggles.** Every option lives in the alloy declaration, config file, or CLI flag (`RebuildManifest` records exact `reproduction_args`). Tests may read `SUPERALLOY_RUN_METAL_TESTS=1` or snapshot paths only to locate inputs/opt into GPU tests, never to alter code behavior.
+7. **Backward-compatible versioned `ingot` cores across 3 independent version domains.** `execution_abi` (descriptive, never a loading gate), `model_contract` (v1..3, validated structurally), and `payload_format` (v2). Protobuf additions preserve prior defaults (`completion_token_capacity` absent or `0` resolves to **`8`**; removed fields/enums `reserved`). Two fields strictly reject absence/out-of-range: `vision` (`VisionCapacity` must be non-null; text-only cores encode explicit all-zeros with empty `patch_capacities`) and `GraphContract.embedding_tables` (must be empty when no tables ship, and every index must be `< catalog.len()`).
 
 ---
 
-## 3. Complete 1:1 Hyperflare Feature & PR Parity Checklist
+## 3. Verified macOS 27.2.1 Metal 4 & MSL 4.1 SDK Contracts
+
+Verified directly against `/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk` headers and live execution on this Apple M5 Pro (`macOS 27.2.1`, build `26B131`):
+
+1. **`id<MTLDevice>` Owns All Metal 4 Factory Methods (No `MTL4Device` Protocol Exists):**
+   - `MTLCreateSystemDefaultDevice()` / `MTLCopyAllDevices()` returns `id<MTLDevice>`, which exposes `newMTL4CommandQueueWithDescriptor:error:`, `newCommandAllocatorWithDescriptor:error:`, `newCommandBuffer`, `newArgumentTableWithDescriptor:error:`, `newCompilerWithDescriptor:error:`, `newPipelineDataSetSerializerWithDescriptor:`, `newArchiveWithURL:error:`, `newTensorWithDescriptor:attachments:error:`, `newResidencySetWithDescriptor:error:`, `newCounterHeapWithDescriptor:error:`, and `queryTimestampFrequency`.
+   - Capability gates: `[device supportsFamily:MTLGPUFamilyMetal4]` (required) and `[device supportsFamily:MTLGPUFamilyApple10]` (M5+ neural accelerators; M4 and earlier route around Apple10 NAX tile assumptions).
+2. **MSL 4.1 (`MTLLanguageVersion4_1`) Is Mandatory:**
+   - `MTLLanguageVersion4_0` (macOS 26.0) does **not** expose `metal_fp4_e2m1_format`, `metal_fp8_e4m3_format`, `metal_fp8_ue8m0_format`, `tensor_plane_scales`, or `tensor_blockwise`. `quench` and `grain` must compile with `MTLCompileOptions.languageVersion = MTLLanguageVersion4_1` (macOS 27.0+).
+   - Cooperative-tensor loops in MSL 4.1 use `#pragma clang loop unroll(full)` and `cT.is_valid_element(i)` (Apple's header comment `#pragma unroll full` / `cT.get_mask(i)` fails compilation under `<metal_stdlib>`).
+   - Every `matmul2d` cooperative-tensor pipeline sets `MTL4ComputePipelineDescriptor.requiredThreadsPerThreadgroup = MTLSizeMake(32 * num_simdgroups, 1, 1)` (`MTL4ComputePipeline.h:49`).
+3. **Zero-MSL, Zero-JIT `MTL4Archive` Capture & Load Contract (60 µs/PSO Verified on M5 Pro):**
+   - **Capture (`smelt` / `crucible`):** Configure `MTL4PipelineDataSetSerializerDescriptor.configuration = MTL4PipelineDataSetSerializerConfigurationCaptureBinaries` (`1 << 1`) **only**—do **not** OR `CaptureDescriptors`, which causes `serializeAsArchiveAndFlushToURL:error:` to return `NO` on macOS 27.2.1. Attach the serializer to `MTL4CompilerDescriptor.pipelineDataSetSerializer`, compile all pipelines, and call `serializeAsArchiveAndFlushToURL:error:`.
+   - **Fat archive structure & load (`ingot` / `quench`):** The serialized `.mtl4archive` is a universal fat binary containing `[air64: MetalLib]` + `[applegpu: Mach-O 64-bit GPU executable]`. Because `[MTL4Archive newComputePipelineStateWithDescriptor:error:]` asserts that `computeFunctionDescriptor` and `MTL4LibraryFunctionDescriptor.library` are non-nil (and `MTLDevice` provides `newArchiveWithURL:` without `newArchiveWithData:`), `ingot` authenticates and materializes the zstd-compressed archive slice into the immutable content-addressed `.verified` blob cache, and `quench` opens **that same URL** via both `[device newLibraryWithURL:url error:&err]` (binds `air64` function stubs, zero MSL source!) and `[device newArchiveWithURL:url error:&err]` (loads `applegpu` machine code in ~60 µs/PSO, zero backend JIT!).
+4. **`MTL4CommandQueue`, Unified `MTL4ComputeCommandEncoder`, `MTLResidencySet`, & Fencing:**
+   - `MTL4ComputeCommandEncoder` unifies compute dispatches (`dispatchThreadgroups:threadsPerThreadgroup:`, `dispatchThreadgroupsWithIndirectBuffer:`, `executeCommandsInBuffer:`) **and** memory/blit commands (`copyFromBuffer:...`, `copyFromTensor:...`, `fillBuffer:range:value:`) in a single encoder without pass switches. Intra-encoder ordering uses `[enc barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:]` (`MTL4VisibilityOptionDevice` when flushing memory writes across dependent dispatches/blits; `MTL4VisibilityOptionNone` for execution-only barriers).
+   - `MTL4CommandBuffer` is committed in arrays via `[queue commit:cbs count:n options:opts]`, fenced via `[queue signalEvent:sharedEvent value:seq]` / `[queue waitForEvent:sharedEvent value:seq]`, monitored for GPU errors via `MTL4CommitOptions addFeedbackHandler:`, and timed via `MTL4CounterHeap` (`MTL4CounterHeapTypeTimestamp`, resolved into double-buffered timing buffers).
+   - **Residency:** Register persistent weights, `ContinuationPool`, `KV_PAGES` planes, `MTLTensor` handles, and any ICB-referenced `MTLComputePipelineState`s on a persistent queue-level `MTLResidencySet` via `[queue addResidencySet:set]` (up to 32 sets/queue). Never rely solely on CB-level `useResidencySet:` across resets because `[cb beginCommandBufferWithAllocator:]` clears prior CB residency attachments (`MTL4CommandBuffer.h:66`).
+   - **Allocator reuse safety:** While `[cb endCommandBuffer]` detaches an `MTL4CommandAllocator` for encoding additional CBs in the same frame, `[allocator[frame] reset]` **must never be called until `sharedEvent.signaledValue >= frame_fence[frame]`** (`MTL4CommandAllocator.h:48`).
+5. **`MTL4ArgumentTable` (31-Slot Cap) & `MTLTensor` vs `tensor_inline` + `tensor_blockwise`:**
+   - `maxBufferBindCount <= 31`. `[enc setArgumentTable:table]` snapshots bindings at each dispatch call, so one table per encoder can update changed slots between dispatches.
+   - Raw buffers bind via `[table setAddress:gpuAddr atIndex:i]`; host `MTLTensor` (`tensor_handle`) binds to `[[buffer(i)]]` via `[table setResource:tensor.gpuResourceID atBufferIndex:i]`.
+   - **Shader-inline multi-plane tensors (`metal_tensor:5508-5560`):** MSL 4.1 constructs multi-plane `UE8M0` block-32 tensors directly in registers from raw `MTLGPUAddress` pointers (`tensor<device metal_fp4_e2m1_format, dextents<int32_t, 2>, tensor_inline, tensor_blockwise<tensor_plane_scales, device metal_fp8_ue8m0_format, 32, 1>>`), enabling GPU-indexed MoE expert selection over one contiguous `[E, N, ...]` weight buffer + one `[E, N, ...]` scale buffer with zero per-expert host `MTLTensor` objects.
+6. **`MPPTensorOpsMatMul2d` Transpose & Stride Alignment Laws (Verified on `K = 2880` `GPT-OSS-20B`):**
+   - **Compile-time transpose rule (`MPPTensorOpsMatMul2dImpl.h:6265, 6302`):** Any `matmul2d` operand carrying `tensor_plane_scales` (`UE8M0` block-32) **requires** `transpose_left == false` for left operand `A` (`dextents(K, M)`) and **`transpose_right == true` (NT layout)** for right operand `B` (`dextents(K, N)`, `[N, K]` row-major). Never pre-transpose MXFP4/MXFP8 weights to `[K, N]`.
+   - **128-byte outer stride & coupled scale-stride law:** For 2-bit, 4-bit, and 8-bit tensor formats, `K` (`dimensions[0]`) must be a multiple of **32 elements**, buffer plane byte offsets must be multiples of **128 bytes**, and data row stride `S_elems` (`strides[1]`, in elements) must be a multiple of **128 bytes** (`align_up(K, 256)` for 4-bit `MXFP4`/`INT4`; `align_up(K, 128)` for 8-bit `MXFP8`/`FP8`; `align_up(K, 512)` for 2-bit `INT2`). **Silicon-verified hardware rule:** When `S_elems > K` (e.g., `GPT-OSS-20B` `K = 2880` → `S_elems = 3072`), the `UE8M0` scale plane's physical row stride **must equal `S_elems / 32` bytes (`96 B`), NOT `K / 32` (`90 B`)**, with padding elements `[K..S_elems)` zero-filled.
+
+---
+
+## 4. Complete 1:1 Hyperflare Feature, ABI & PR Parity Checklist
 
 Every major mechanism from `NVIDIA/hyperflare-inference` (`#470`–`#979`), `hyperflare-recipes` (`#18`–`#324`), and `flashinfer` (`#105`–`#339`) mapped onto `superalloy`:
 
-### A. Preparation & Execution (`smelt` → `ingot` → `forge` + `quench`)
-- **Prepared `Program` Catalog (CUDA Graph Replacement):** Because Metal has no `CUgraphExec` node/edge object, `smelt` emits a static `Program` per `GraphSignature` (`op_kind`, `B`, `D`, `W`, `P`, `prefill_cap`, `confidence_width`, `speculation_mode`) containing ordered `(pipeline_id, grid, threadgroup, argument_table_bindings, barrier_flags)`.
-  - Pipelines compile during `smelt` via `MTL4Compiler` and serialize via `MTL4PipelineDataSetSerializer` → `MTL4Archive` embedded in the `ingot` (zero runtime shader JIT in `forge`).
-  - `forge` encodes one `MTL4CommandBuffer` per step from a double-buffered `MTL4CommandAllocator` pair, splits commits every `CB_SPLIT` layers (~16, configurable), binds an unconditional `MTLResidencySet` over all persistent/KV/state buffers, and waits once on an `MTLSharedEvent` fence.
-  - Benchmark `MTL4ComputeCommandEncoder` fast replay vs. reusable command buffers / `MTLIndirectCommandBuffer` in M0 and keep the lowest host-gap winner.
-- **Additive Packed Multi-Request Prefill & `TerminalPrefill` (`#479`, `#715`, `#153`, `#230`):** Non-terminal chunks run encoder-only `Prefill` (skipping `lm_head`); terminal chunks run packed `TerminalPrefill` or shared `MIXED` decode+prefill steps under one token budget.
-- **Prefill Tail Chaining & Coalesced Readbacks (`#851`)** + **1D Strip-Packing Pool Compaction (`#849`)**.
-- **Constructive LCM Canonical Weight Assembly & Keyless Relocation (`#831`, `#218`, `#168`)** + **Declarative `CheckpointOverlay` & Per-Request Subspace Steering Sidecars (`#475`, `#802`, `#108`)**.
-- **Zero-Recapture Sleep/Wake & Cache Reset (`#905`, `#935`)** via purgeable/released Metal heaps without re-preparing programs.
+### A. Preparation, Program Catalog & Execution Transport (`smelt` → `ingot` → `forge` + `quench`)
+- **Complete 11-Kind Prepared `Program` Catalog + Startup Tuning Producers:**
+  - Serving program kinds: `Init`, `Restore`, `Snapshot`, `Prefill` (encoder-only, skips `lm_head`), `TerminalPrefill`, `ScoredPrefill`, `Decode`, `Speculative` (explicit `B, D, W, P`; width-1 `D=0` preserves draft context; **no** standalone `proposal`, `verification`, or `packed_speculative` kinds), `Mixed` (power-of-two `B >= 2`, `W in 1..=T`, `prefill_capacity` multiple of 64, binds `prefill_row: int32[1]`), `Resume` (samples from checkpoint's saved final hidden vector on complete prompt hit), and `Vision` (`B=1`, sorted `patch_capacities` multiples of `patches_per_feature`).
+  - Optional `StartupTuning` producer programs execute once at `forge` load (writing opaque persistent buffers validated via `int32[1]` status `0`), before serving starts.
+- **Execution ABI 6 Transport & `(16 + T)` Completion Record Contract:**
+  - Every serving program binds executor-owned `frame_index: int32[1]` and monotonic positive `submission_sequence: int64[1]`, and writes `completion_records: int64[2, C, 16 + T]` (`C = max_active.next_power_of_two()`, `T = completion_token_capacity`, default `8`).
+  - Exact 16 metadata fields + `T` token fields per lane (`generation`, `submission_sequence`, `consumed_tokens`, `generated_tokens`, `token_id`, `status`, `error_code`, `reserved=0`, `emitted_count`, `offered_drafts`, `accepted_drafts`, `copy_offered_mask`, `contract_reserved=-1`, `draft_cache_consumed` [`CompletionCursor`: `max(consumed - lag, 0)` or `-1`], `reserved=0`, `verification_width`, `tokens[0..T]`), plus optional `proposal_confidence: float32[2, C, draft_capacity]`, `completion_speculative_survival: float32[2, C, T - 1]`, `readiness_timestamps: int64[2, 3*N]`, and `completion_logprobs: int32[2, C, T, 258|42]` / `prompt_logprobs: int32[2, N, 43]`.
+- **Two-Frame Pipelining & Serialization Rules:**
+  - Only dependency-free `Decode` and `Speculative` programs may occupy both execution frames (`inflight = 2`).
+  - Active grammar constraints (`llguidance`) or host string/token stops enforce `inflight == 1` (`superalloy_constrained_max_inflight == 1`). `Prefill`, `TerminalPrefill`, `ScoredPrefill`, `Mixed`, `Resume`, `Vision`, `Init`/`Restore`/`Snapshot`, host-fed pending tokens, unknown/stale cost probes, and phase transitions drain outstanding work before replay.
+- **Prefill Tail Chaining & Coalesced Readbacks (`#851`)** + **1D Strip-Packing `ScratchArena` Compaction (`#849`)**.
+- **Constructive LCM Canonical Weight Assembly, 16 KiB Alignment & Keyless Relocation (`#831`, `#218`, `#168`)** + **Declarative `CheckpointOverlay` & Per-Request Subspace Steering Sidecars (`#475`, `#802`, `#108`)**.
+- **Zero-Recapture Sleep/Wake & Cache Reset (`#905`, `#935`)** via `MTLPurgeableStateEmpty` / released cache heaps without re-preparing programs.
 - **Unified Autoregressive + Iterative Diffusion Scheduling & Typed Output Ports (`#949`–`#952`)**.
-- **P/Super-Core Thread Pinning (`#576`)** & **Parallel HTTP/2 Core Downloads + Hardlinked `.verified` Cache (`v0.3.0`/`v0.3.1`, `#124`, `#125`, `#744`)**.
+- **QoS / P-Core Thread Pinning (`#576`)**, **Clean Core File Page-Cache Release After Load** (critical on UMA so file cache never steals wired GPU headroom), & **Parallel HTTP/2 Hub Downloads + Hardlinked `.verified` Cache + `publisher.json` Trust Revocation (`v0.3.1`, `#124`, `#125`, `#744`)**.
 
 ### B. State, Memory & Prefix Cache (`ContinuationPool` + `temper` + `flux`)
-- **Complete `ContinuationPool` (`[state_rows + 1, row_bytes]`, row `0` = null state):** Holds all non-KV state (GDN/Mamba/KDA recurrent matrices, short-conv histories, sliding-window rings, sparse-attention selector tails, last hidden vectors, n-gram/Engram histories, DFlash2/DSpark draft context) with 256-byte region alignment and explicit per-kernel `ROW_STRIDE`.
-- **Unified `PageId` Geometry + 4-Page Contiguous Allocator:** Decouples BLAKE2b-128 64-token prefix hashing from physical page sizes (16/32/64/128/256 tokens). Allocates 4-page aligned contiguous runs so `attn_mpp` avoids the 10–14% scattered-page verify penalty.
-- **Offload-Aware GDSF-Clock Eviction (`#979`):** Greedy-Dual-Size-Frequency clock over immutable prefix checkpoints; compacts unpinned single-child ancestors by dropping snapshot rows while keeping shared pages.
-- **Unified-Memory-Native Two-Tier Online KV + `temper` NVMe SSD Tier (`#906`, `#963`, `#889`, `#924`, `#750`, `#958`):**
-  - On Apple Silicon UMA, **never** copy GPU KV to a second host-RAM buffer (that duplicates unified memory). Keep warm checkpoints as zero-copy retained `PageId`s in unified memory.
-  - Spill evicted checkpoints (complete page chains + continuation row) to a content-addressed `F_NOCACHE` NVMe disk tier with gated background write waves, coalesced copy descriptors, urgent-vs-background queues, scheduler-owned coalesced restore tickets, fan-out shared-prompt waiting, and clean shutdown drain.
-- **Engram / PLE Storage (`#470`, `#798`, `#929`):**
-  - **RAM mode (UMA win):** Map resident NVFP4/FP8 PLE and Engram tables directly to GPU-visible `MTLBuffer`s—zero CPU staging copies.
-  - **SSD streaming mode:** Multi-worker direct-I/O readers (`F_NOCACHE` / `pread`), 4-way two-choice `RowCache`, `--embedding-table-resident-scales` (`-50.7%` cold gather), and draft-width prefetching.
-- **Tiered Expert Slab Offloading (`tiered_moe`, `#210`, `#264`, `#270`):** Opt-in bounded expert slab pool with resident CSF scales for oversized MoE models on smaller Macs.
+- **Complete `ContinuationPool` (`[total_rows, row_bytes]`, `total_rows >= 2`, row `0` = immutable zeroed null row):**
+  - Partitioned into row `0` (null row for all inactive/padded batch lanes; kernels guard writes on `active && slot > 0`), dedicated execution rows (`1 ..= max_active * state_rows_per_request`, never aliased with KV), and prefix-checkpoint snapshot rows.
+  - Holds all non-KV endpoint state (partial tail pages, GDN/Mamba/KDA FP32 recurrent matrices, short-conv/PLE histories, sliding-window rings, QSA/MLA raw selector rings & anchors, final hidden vectors, pre-mixer MTP residuals, n-gram/Engram histories, rotary offsets, `consumed_tokens`).
+  - Every `StateRegion` offset and `row_bytes` is **256-byte aligned**. Every `grain` kernel indexing `ContinuationPool` takes explicit `row_stride` and uses 64-bit `ulong` offset arithmetic (`ulong(row) * ulong(row_stride) + col`).
+- **Unified `PageId` Planes, Prefix Identity & 4-Page Contiguous Allocator:**
+  - One logical `PageId(u32)` indexes `base + u64(id) * unit_bytes` across all `KV_PAGES` planes on a rank (main K, main V, selector/index planes, latent planes, shifted draft planes).
+  - Decouples `HASH_BLOCK_TOKENS = 64` BLAKE2b-128 chained token-prefix keys from physical `page_tokens` (`16/32/64/128/256`). Domain-separates checkpoints by `offload_identity` (`BLAKE2b("superalloy-prefix-state-v1", model_id, state_mode)` + 16-byte `CacheGeometry` plane fingerprint) so ordinary-decode checkpoints never load into speculative runs.
+  - Allocates 4-page aligned contiguous runs so `attn_mpp` avoids the 10–14% scattered-page verify penalty.
+- **Offload-Aware GDSF-Clock Eviction, Ancestor Compaction & Fence Retirement (`#979`):**
+  - Ranks unpinned leaf checkpoints and single-child unpinned ancestors (`direct_pins == 0 && child_count == 1`) by GDSF-clock / `RetentionRole` (`Endpoint < Message < Anchor`).
+  - `compact_ancestor` transfers `tail_pages` to the sole `heir` child while retiring only the ancestor's `SnapshotId`.
+  - **Fence-gated reuse:** Logical eviction pushes `RetiredResources { pages, snapshot, retire_after: Fence }`; physical IDs return to the free pool **only** when `advance_completed(Fence)` confirms `completed_fence >= retire_after`.
+- **UMA-Native Prefix Retention + `temper` `F_NOCACHE` NVMe Tier (`#906`, `#963`, `#889`, `#924`, `#750`, `#958`):**
+  - **UMA law:** Never allocate a duplicate CPU-RAM `MemoryStore` copy on Apple Silicon (CPU and GPU share physical DRAM; a host RAM copy halves usable KV capacity). Keep warm checkpoints as zero-copy `PageId`s + `SnapshotId`s in the UMA GPU cache.
+  - Spill evicted checkpoints (tail page planes + complete continuation row, storing zero physical IDs so restore lands in any free IDs) directly from 16 KiB-aligned `MTLStorageModeShared` buffers (or a bounded 2-window `F_NOCACHE` intake ring) to a content-addressed `F_NOCACHE` NVMe `DiskStore` with gated background write waves, coalesced copy descriptors, urgent-vs-background I/O queues, BLAKE2b record checksums, scheduler-owned coalesced restore tickets (wait-budget `< 0.5 × replaced_prefill_time` before falling back to recompute; shared-prefix fan-out; waiter-safe cancellation), and clean shutdown drain.
+- **Engram / PLE Storage (`#470`, `#798`, `#929`) & Tiered Expert Slabs (`tiered_moe`, `#210`, `#264`, `#270`):**
+  - **RAM mode (UMA win):** Map 16 KiB-aligned PLE/Engram `.safetensors` planes directly into `MTLBuffer` (`newBufferWithBytesNoCopy:`)—zero staging copies.
+  - **SSD streaming mode:** Multi-worker `F_NOCACHE` `pread` readers, 4-way two-choice `RowCache`, resident scales (`-50.7%` cold gather), double-buffered readiness frames, and draft-width prefetching.
 
-### C. Scheduler, Speculation & Frontend (`forge`)
-- **Useful-Work-Per-Second Scheduler:** Expected value / measured duration minus decode-age price; linear-price fairness; median-of-9 per-shape cost estimator (30 s TTL); funded exploration (0.2% timing refresh, 1% acceptance probe); KV-byte + state-slot admission (no compile-time lane caps); memory-repair preemption returning victims to terminal prefix checkpoints.
+### C. Scheduler, Speculation, Sampling & Frontend (`forge`)
+- **Useful-Work-Per-Second Scheduler:** Maximizes `(expected priced token & delivery service + decode-age continuation value) / T - (T/2) * sum(c_i)` over all eligible physical programs (`Prefill`, `TerminalPrefill`, `Mixed`, `Decode`, `Speculative`, `Resume`, `Vision`, plus joint `(Prerequisite, Inference)` pairs); entropy-dual request price updates; median-of-9 GPU duration estimator (`MTL4CounterHeap` intervals, 30 s staleness TTL); funded exploration (0.2% timing refresh, 1% UCB acceptance probe `min(1, mean + sqrt(ln(20) / (2 * aged_weight)))`); head-of-line-nonblocking KV-byte + `SnapshotId` admission (reserving prompt + 1 output page, growing 1 page ahead of decode); terminal-checkpoint preemption and priority readmission.
 - **Complete Speculative Decoding Stack (`DFlash2`, `DSpark`, `Qwen/GLM MTP`, `65K History-Copy`):**
-  - Single-program `propose → adaptive prefix allocation (alpha) → target verify → exact rejection sampling → rollback-by-selection + accepted-prefix commit`.
-  - Shortlist-only draft & sparse top-k target verification (`#18`, `#166`, `-53.8%` verify+commit), fused target scoring + 2D probability mask + batched Markov sampling (`#463`), selector-aware pre-sliced draft logits (`#227`), 4-bit draft/Markov heads + MXFP8 draft body, FP8 draft KV (`#33`), replicated target embedding reuse, tape-and-replay recurrent commit, and automatic block narrowing under concurrency.
-- **Frontend & API Surface (`#899`, `#418`, `#809`, `#814`, `#685`, `#842`):** OpenAI Chat / Completions / Responses (SSE + WebSocket) / Anthropic Messages / Count-Tokens / Health / Metrics; incremental prefix tokenization; retraction-free byte-level streaming parser; strict tool grammars with exact numeric bounds; streaming DeepSeek tool arguments; CPU-packed multimodal vision; raw pre-filter FP32 logprobs.
+  - Single-program `propose → optional GPU causal confidence frontier allocation (FP64 joint prefix survival) → target verify → exact chain rejection sampling → rollback-by-selection + accepted-prefix commit`.
+  - `QUERY_LENGTH` (host-allocated lengths summing `<= P`) vs `SPECULATIVE_PREFIX_LIMIT` (immutable per-lane ceilings reserved in KV, allocated causally on GPU within `P`).
+  - Shortlist-only draft & sparse top-k target verification (`#18`, `#166`), fused target scoring + 2D probability mask + batched Markov sampling (`#463`), selector-aware pre-sliced draft logits (`#227`), 4-bit draft/Markov heads + MXFP8 draft body, FP8 draft KV (`#33`), 8-column recurrent tape-and-replay commit.
+- **Captured GPU Sampling & Philox RNG Contract:**
+  - Stochastic probability sampling inside the GPU program (`sampling_mode = "general"`, temperature `> 0` required; `temperature == 0` rejected with `HTTP 400`).
+  - Per-slot `Philox-4x32-10` RNG state in device memory (1-row draw per request, subsequence `0`, word offset `4 * counter`), invariant to batch packing (`B=1` vs `B=4` produces identical token streams for identical seeds!).
+  - Per-slot vocabulary penalty histogram (~1 MiB/slot) initialized once on prompt admission (including prefix hits) and incremented once per committed output token.
+  - Sampling defaults declared per recipe from verified model-card recommendations into `DefaultSamplingParameters` (with optional inclusive `[min, max]` clamp ranges; never read from checkpoint `generation_config.json`).
+- **Frontend & API Surface (`#899`, `#418`, `#809`, `#814`, `#685`, `#842`):**
+  - Routes: `/health`, `/metrics` (cardinal-safe Prometheus counters/gauges), `/v1/models`, `/v1/models/{model}`, `/api/tags`, `/api/show`, `/v1/chat/completions` (JSON + SSE), `/v1/completions`, `/v1/responses` (JSON + SSE + WebSocket), `/v1/messages`, `/v1/messages/count_tokens`.
+  - Exact message/prompt endpoint token-cut mapping (no partial-BPE or mid-image splits); retraction-free byte-level UTF-8/reasoning/tool streaming parser; `llguidance` strict JSON-schema tool grammars with exact numeric bounds; CPU-packed EXIF-aware PNG/JPEG/WebP/static-GIF vision workers; `return_token_ids` + `return_token_timestamps`; HTTP admission bounded to `queue_capacity + max_active` with typed `400 / 401 / 429 / 503 / 500` error mapping.
 
 ### D. Kernel & Precision Optimizations (`grain`)
-1. **Zero-Copy 10-Entry Rotated Ring Verify & Batched Verify Commits (`#120`):** Eliminates sliding-window KV staging/retaining (-784 kernels).
-2. **Native 4-Bit `4o6kv` KV Cache (`flashinfer#339`, `recipes#278`, `#276`):** Block-16 `E2M1 + E4M3` 4-or-6 L1-MAE quantization on K & V inside MSL attention registers (`-43.75%` KV bytes, `+75%` live KV, lower long-context KL than FP8).
-3. **Adaptive Split-KV + 7-Mode Paged/Sparse Attention (`#290`):** Row decode (`M=1`), 4-page-grouped `attn_mpp` (`M=2..8`) + split-KV combine, `attn_shared` chunk tiles (`M=9..256`, no KV gather), fused NAX flash / sparse MLA / QSA prefill (`M≥256`) with fused MRoPE KV write (`#226`), fused QSA output gate (`#206`), and fused inv-RoPE WO epilogue (`#269`).
-4. **Per-M & Per-Chip Precision Dispatch:** Decode/verify (`M ≤ 128`) stays bandwidth-bound with exact FP16/BF16 activations (`W4A16` / `qmv` / split-K tiled GEMV); prefill (`M ≥ 256`) picks the measured fastest hardware `matmul2d` path per format (`MXFP4`/`MXFP8` `UE8M0` or `QA8` `INT8×INT4`), with single-copy MoE FC2 fused scatter-add (`flashinfer#145`), bit-exact per-M `situ_experts` tiling, and autotuned expanded-vs-inline CSF (`#96`, `#185`).
-5. **Opt-In Quality-Gated Precision Levers:** `--target-head-quantization mxfp8` (`#40`, `#240`), `--draft-head-quantization mxfp4|nvfp4`, exact BF16/FP16 K/V projections and MoE routers, fused hyperconnections/mHC (`#170`, `#324`), fused GDN/KDA/sconv commit (`#166`, `#266`).
+1. **Zero-Copy 10-Entry Rotated Ring Verify & 3-Launch Batched Verify Commits (`#120`).**
+2. **Native 4-Bit `4o6kv` KV Cache (`flashinfer#339`, `recipes#278`, `#276`):** Block-16 `E2M1 + E4M3` 4-or-6 L1-MAE quantization on K & V inside MSL 4.1 attention registers via `<metal_packed_numeric>` hardware `pack`/`unpack` (`-43.75%` KV bytes, `+75%` live KV capacity, lower long-context KL than FP8).
+3. **Independent `paged_kv_write` + Adaptive Split-KV 7-Mode Paged/Sparse Attention (`#290`):** Separate capture-safe KV-write dispatch (`slot = page * page_size + offset`; negative slots suppress writes on padded rows; required because Metal has no grid-wide barrier), followed by row decode (`M=1`), 4-page-grouped `attn_mpp` (`M=2..8`) + base-2 online softmax split-KV combine, `attn_shared` chunk tiles (`M=9..256`, zero KV gather), and fused NAX flash / sparse MLA / QSA prefill (`M>=256`) with fused MRoPE KV write (`#226`), fused QSA output gate (`#206`), and fused inv-RoPE WO epilogue (`#269`).
+4. **Per-M & Per-Chip Precision Dispatch:** Decode/verify (`M <= M_cross`, measured per chip in M0; `M ≈ 31` on M5) uses bandwidth-optimal `W4A16` (`qmv` / split-K tiled GEMV with `bfloat` activations); prefill (`M > M_cross`) uses the measured fastest hardware `matmul2d` path per format (`MXFP4`/`MXFP8` `UE8M0` or `QA8` `int8_t × int4b_format`), single-copy MoE FC2 fused scatter-add (`flashinfer#145`), `situ_experts`, and autotuned expanded-vs-inline CSF (`#96`, `#185`).
+5. **Opt-In Quality-Gated Precision Levers:** `--target-head-quantization mxfp8` (`#40`, `#240`), `--draft-head-quantization mxfp4|nvfp4`, `--mxfp4-w4a4` (only if KL-qualified), exact BF16/FP16 K/V projections and MoE routers, fused hyperconnections/mHC (`#170`, `#324`), fused GDN/KDA/sconv commit (`#166`, `#266`).
 
 ---
 
-## 4. Mac-Ideal Quantization Contract (Why Not NVFP4 as Primary)
+## 5. Mac-Ideal Quantization & Numerical Safety Contract
 
-**Container:** Always **native `safetensors`** (strictly validated: 100 MB header cap, gap-free bounds, explicit `config.json` quant metadata refuted against shapes via `bits * group == 32 * w_cols / scales_cols`). Exported `ingot` cores use 16 KiB-aligned `.safetensors` + signed Protobuf metadata + `MTL4Archive`.
+**Container:** Always **native `safetensors`** (strictly validated: 100 MB header cap (`128 MiB` for `ingot` manifest tensors), gap-free non-overlapping bounds, explicit `config.json` quant metadata refuted against shapes via `bits * group == 32 * w_cols / scales_cols`). Exported `ingot` cores enforce **16,384-byte (`16 KiB` = arm64 `vm_page_size`)** alignment on header end and all payload tensor offsets/padded `mmap` extents (`align.*` padding tensors) so `forge` can zero-copy map persistent weights directly via `mmap` + `[MTLDevice newBufferWithBytesNoCopy:]` or stream via `F_NOCACHE`.
 
-### Why NVFP4 Is Sub-Optimal on Mac — And What Replaces It
+### Format Hierarchy & Hardware Numerical Guards
 
-NVIDIA's **NVFP4** (`E2M1`, group 16, `E4M3` block scale + `FP32` global scale) is built for Blackwell's TMA `F8_128x4` swizzle and PTX FP4 MMA. On Apple Silicon Metal 4 (`macOS 27.2.1`):
-- Apple's multi-plane block-scaled `MTLTensor` hardware (`MTLTensorPlaneTypeScales`) **only supports `UE8M0` at block size 32**—not `E4M3` at block size 16.
-- Group-16 `E4M3` doubles scale traffic, needs mantissa multiplication instead of pure exponent shifts, and cannot feed Apple's multi-plane `matmul2d` directly.
-
-Therefore `superalloy` defines **Mac-native primary formats** and treats NVFP4 strictly as a **compatibility intake format** (preserving exact QAD/PTQ calibration without lossy requantization):
-
-| Priority | Format | Storage | Hardware Fit on Mac (Metal 4 / macOS 27.2.1) | Role in `superalloy` |
+| Priority | Format | Storage | Verified macOS 27.2.1 Metal 4 Execution & Numerical Safety Contract | Role in `superalloy` |
 |---|---|---|---|---|
-| **Primary #1 (Mac-Ideal Float)** | **OCP `MXFP4` + `MXFP8`** (`E2M1`/`E4M3`, g32, `UE8M0`) | **4.25 bpw** / **8.25 bpw** | **Exact 1:1 native hardware `MTLTensor` multi-plane format** (`MTLTensorDataTypeMetalFloat4E2M1` / `MetalFloat8E4M3` + `UE8M0` block-32) + native `FP4×FP4`, `FP16×FP4`, `FP8×FP8`, `FP16×FP8` `matmul2d`. *(Verify M5 TFLOPS & FP16 activation range in M0.)* | Preferred format for Mac-native MoE weights (`DeepSeek-V4.1-Flash`, `GPT-OSS-20B`), MXFP8 projections/`lm_head`/draft bodies, and Mac-exported `ingot` cores if M0 confirms strong throughput. |
-| **Primary #2 (Proven M5 Workhorse & macOS 26.4+)** | **Signed `INT4` Affine g64/32** (`QA8`: `int8 × int4b_format → int32`) | **4.5 bpw** (g64) | **Proven 223 TOPS** on M5 Ultra (`2,650 tok/s` 27B prefill, zero weight copies); pairs natively with `bfloat` (no FP16 overflow risk); works on macOS 26.4+ and 27.x. | Preferred format whenever BF16 activation range is needed or on pre-macOS-27 hosts; lossless algebraic intake for MLX affine, AWQ, GPTQ, and GGUF `Q4_0`/`Q4_K`/`Q5_K`. |
-| **Compat Intake (NVIDIA QAD)** | **NVFP4** (`E2M1`, g16, `E4M3` + FP32 global, optional CSF) | **4.5 bpw** (less with CSF) | Custom MSL decode (`W4A16`) + tiled prefill (never converted lossily to affine). | Direct intake for `Qwen4-35B-A3B` QAD, `Inkling-2-Mini`, `compressed-tensors` NVFP4, and DFlash2/DSpark draft heads. |
-| **Exact / Sensitive** | **BF16 / FP16** | **16 bpw** | Native `gemv16` + NAX `matmul2d`. | K/V projections, MoE routers, BF16 target `lm_head`, norms, controllers. |
-| **KV Cache** | **`4o6kv` (4-bit)**, **FP8/INT8**, **BF16** | **4.5 / 8.5 / 16 bpw** | Custom MSL in-register dequant inside paged/QSA/MLA attention (no `MTLTensor` scale-plane restriction). | `4o6kv` (`-43.75%` KV bytes, beats FP8 on long-ctx KL) for QSA/D=128; FP8/INT8 default general/MLA; BF16 fallback (Gemma-4). |
+| **Primary #1 (Mac-Ideal Float)** | **OCP `MXFP4` + `MXFP8`** (`E2M1`/`E4M3`, g32, `UE8M0`) | **4.25 bpw** / **8.25 bpw** | **Exact 1:1 native multi-plane `MTLTensor` & inline `tensor_blockwise` format** (`transpose_right=true` NT `[N, K]`, byte `i` = `elem[2i] \| (elem[2i+1] << 4)`, `S_elems = align_up(K, 256)` [4b] / `align_up(K, 128)` [8b], scale stride = `S_elems / 32` B). **Mandatory FP16 range guard for `half × MXFP4`:** `MPPTensorOpsMatMul2d` pairs `fp4_e2m1` with `half` (no `UE8M0` plane allowed on 2-byte `half`); `grain` applies a **per-row power-of-two exponent pre-scale** $s_i = 2^{e_i}$ on `bfloat → half` before `matmul2d(..., float)` and rescales by $s_i$ in the `cooperative_tensor<float>` epilogue—giving mantissa-lossless `bfloat → half` conversion and full $2^{\pm 127}$ BF16 range. For `MXFP8 × MXFP8 → float`, quantize `bfloat` activations directly to `MXFP8` (`UE8M0` g32) via hardware `metal::pack<metal_fp8_e4m3_format>`. | Primary float format for Mac-native MoE weights (`GPT-OSS-20B`, `DeepSeek-V4.1-Flash`), MXFP8 projections/`lm_head`/draft bodies, and Mac-exported `ingot` cores (subject to M0 TFLOPS vs `QA8`). |
+| **Primary #2 (Proven M5 Workhorse)** | **Signed `INT4` Affine g64/32** (`QA8`: `int8_t × int4b_format → int32_t`) | **4.5 bpw** (g64) / **4.25 bpw** (g128→g64) | **Proven 223 TOPS** on M5 Ultra (`2,650 tok/s` 27B prefill, zero weight copies); `int32_t` MMA accumulation (never `float`, preventing $>2^{24}$ precision loss); explicit per-64-group `bfloat → int8_t` activation-quantizer dispatch (`VERDICT.md` B3); `S_elems = align_up(K, 256)`. Unsigned `q ∈ [0, 15]` (`w = S·q + B`) flips at `smelt` export to signed `q_s = q ⊕ 0x8` (`int4b_format`) with exact bias shift **`B' = B + 8·S`** (`VERDICT.md` B1). Group-128 checkpoints split losslessly into two g64 scale/bias entries (`R1`). | Primary integer workhorse; lossless algebraic intake for MLX affine (g32/64/128), AWQ (g128 de-interleaved), GPTQ (non-`g_idx`), and GGUF `Q4_0` (`B=-8S`), `Q4_1` (`B=m`), `Q8_0` (`B=-128S`), `Q4_K`/`Q5_K` (nibble de-interleaved, FP32 metadata = 6.0 bpw). |
+| **Compat Intake (NVIDIA QAD)** | **NVFP4** (`E2M1`, g16, `E4M3` + FP32 global, optional CSF) | **4.5 bpw** (less with CSF) | **Never** converted to affine (`E2M1` codebook != integer grid). Decode runs `W4A16` in `bfloat`; prefill unpacks via MSL 4.1 hardware `metal::unpack<bfloat>(packed_metal_fp4_e2m1<16>)` × `E4M3` into threadgroup `bfloat` tiles feeding long-K `bfloat × bfloat → float` NAX `matmul2d` (zero FP16 overflow risk). | Direct lossless intake for `Qwen4-35B-A3B` QAD, `Inkling-2-Mini`, `compressed-tensors` NVFP4, and DFlash2/DSpark draft heads. |
+| **Exact / Sensitive** | **BF16 / FP16** | **16 bpw** | Native `gemv16` + NAX `bfloat × bfloat → float` `matmul2d`. | K/V projections, MoE routers, default target `lm_head`, norms (FP32 variance/gains), controllers. |
+| **KV Cache** | **`4o6kv` (4-bit)**, **FP8 (`E4M3`)/INT8**, **BF16** | **4.5 / 8.5 / 16 bpw** | Custom MSL 4.1 in-register pack/unpack inside `paged_kv_write` and paged/QSA/MLA attention using `<metal_packed_numeric>` + base-2 (`M_LOG2E`) online FP32 softmax. | `4o6kv` (`-43.75%` KV bytes, lower long-ctx KL than FP8) for QSA/`D=128`; FP8/INT8 default general/MLA; BF16 fallback (Gemma-4 / baseline). |
 
 ---
 
-## 5. Staged Model Bring-Up Ladder & Hardware Envelope
+## 6. Staged Model Bring-Up Ladder & Hardware Envelope
 
-### Local Development Testbed (Verified 2026-12-14)
-- **Machine:** **Apple M5 Pro**, 18-core CPU, **20-core GPU**, **64 GB unified memory** (~51.8 GiB `recommendedMaxWorkingSetSize`, ~303 GB/s measured read BW), **macOS 27.2.1**, **Metal 4**.
-- **Safe Dev RAM Cap:** Hard cap active GPU residency at **≤ 36–40 GiB** (`~24–28 GiB` headroom for macOS/dev).
+### Local Development Testbed (M0–M3 Execution Host, Verified 2026-12-14)
+- **Machine:** **Apple M5 Pro**, 18-core CPU, **20-core GPU**, **64 GB unified memory** (`51.84 GiB` `recommendedMaxWorkingSetSize`, ~303 GB/s streaming BW), **macOS 27.2.1**, **Metal 4 / Apple10 / MSL 4.1**.
+- **Safe Dev RAM Cap:** Hard cap active GPU residency (`MTLResidencySet.allocatedSize`) at **≤ 36–40 GiB** (`~24–28 GiB` headroom for macOS, compiler workers, and dev tools).
+- **Hardware Staging Rule:** **M0 through M3 execute 100% locally on this 64 GB M5 Pro.** Stage 3–4 / M4–M5 (`1×`, `2×`, and `4×` Mac Studio M5 Ultra 256 GB) are gated on Studio hardware arrival next month; no M0/M1 deliverable depends on multi-host hardware.
 
-### Why We Stage Models Instead of Starting Cold on `Inkling-2-Mini`
-`Inkling-2-Mini` combines 8 complex features at once (looped `6..17×3` layers, `SiTU`, `sconv`, `attn_res`, sliding+global+sink attention, `d_rel`, 128 experts, and non-native NVFP4). Bringing up a clean, native-format ladder first isolates runtime bugs from exotic model math and hits real numbers much faster:
-
-| Stage | Target Model(s) | Format | Local M5 Pro 64 GB Footprint | What It Proves |
-|---|---|---|---|---|
-| **Stage 0 (Smoke / Architecture)** | **Dense 1.7B–4B** (e.g., `Qwen3-4B` / `Qwen3.5-4B`, BF16 + MXFP4/INT4) | BF16 + MXFP4 / INT4 `QA8` | **~2–5 GiB** (`4K–8K` ctx, `max_c=4`) | End-to-end `smelt → crucible → ingot → forge → quench → grain → temper` pipeline, useful-work scheduler, packed `TerminalPrefill`+`MIXED`, GDSF-clock cache, SSD restore, poisoned-scratch qualification. |
-| **Stage 1A (Mac-Native MXFP4 MoE)** | **`GPT-OSS-20B`** (native OCP MXFP4, 3.6B active, sliding+full attn + sinks) | **Native MXFP4 (`UE8M0` g32)** | **~13–16 GiB** (`4K–16K` ctx, `max_c=4`) | Pure Mac-native **OCP MXFP4 `MTLTensor` MoE** speed & quality without NVFP4 overhead; sliding+full paged attention + sinks. |
-| **Stage 1B (Modern Hybrid + Speculation)** | **`Qwen4-35B-A3B`** (35B / 3B active, 3:1 GDN + QSA + PLE + DFlash2) | NVFP4+CSF / MXFP8 `lm_head` + **`4o6kv`** | **~24–30 GiB** (`4K–8K` ctx, `max_c=2`, disk/RAM PLE) | Full Hyperflare hybrid suite: `ContinuationPool` (GDN+conv), QSA sparse attention, **`4o6kv` 4-bit KV**, PLE offload, sparse top-k `DFlash2` speculation, `CheckpointOverlay` steering sidecars. |
-| **Stage 2 (Looped-Core + Ring Verify)** | **`Inkling-2-Mini`** (+ `DFlash2`, looped `6..17×3`, `SiTU`, `sconv`, `attn_res`) | NVFP4 + MXFP8 | **~20–24 GiB** (`4K–16K` ctx, `max_c=2..4`) | Looped physical layers, zero-copy 10-entry rotated ring verify (`#120`), 3-launch batched verify commits, vision packing, and future PHOTON (`C=4`) readiness. |
-| **Stage 3 (Single M5 Ultra 256 GB)** | `Qwen4-35B-A3B`, `Inkling-2-Mini`, **`GLM-5.3-Flash`** (177 GB, 11 indexed-MLA + KDA) | MXFP4 / INT4 `QA8` / NVFP4 | **~100–210 GiB** (1M ctx, C32–C64+) | Beats every Mac engine on prefill, decode, C64+ concurrency, and passes sustained 128k/256k gate (`≥90% / ≥85%`). |
-| **Stage 4 (2× & 4× M5 Ultra `lattice`)** | **`DeepSeek-V4.1-Flash-1017`** (native MXFP4 + CSF + MLA + DSpark + 188.8 GiB Engram) | **Native MXFP4 + CSF** | **456 GB (2×) / 912 GB (4×)** | TB5 RDMA/JACCL overlapped collectives, row-sharded prefill (`#23`), LCM multi-TP `ingot`s (`#831`), Engram SSD streaming (2×) & UMA residency (4×), `lattice` signed grants. |
+| Stage | Milestone | Target Model(s) | Format | Local M5 Pro 64 GB Footprint | What It Proves |
+|---|---|---|---|---|---|
+| **Stage 0 (Smoke / Full Skeleton)** | **M1** | **`Qwen/Qwen3-4B`** (dense GQA, 36L, QK-Norm, `D=128`) | BF16, MXFP4 (`UE8M0` g32), & INT4 `QA8` + BF16/FP8 KV | **~2.5–7.5 GiB** (`4K–32K` ctx, `max_c=4`) | End-to-end 3-repo `grain → smelt/crucible → ingot → forge/quench/temper/flux` pipeline, zero-Python serving, packed `TerminalPrefill`+`Mixed`+`Resume`, GDSF-clock + `F_NOCACHE` SSD restore, Philox RNG batch invariance, poisoned-scratch qualification. |
+| **Stage 1A (Mac-Native MXFP4 MoE)** | **M2** | **`GPT-OSS-20B`** (native OCP MXFP4, 3.6B active, `K=2880→3072` padded stride, sliding+full attn + sinks) | **Native MXFP4 (`UE8M0` g32)** | **~13–16 GiB** (`4K–16K` ctx, `max_c=4`) | Pure Mac-native **OCP MXFP4 `tensor_inline` MoE** speed & quality, `align_up(K, 256)` stride/scale packing, sliding+full paged attention + sinks. |
+| **Stage 1B (Modern Hybrid + Speculation)** | **M2** | **`Qwen4-35B-A3B`** (35B / 3B active, 3:1 GDN + QSA + PLE + DFlash2) | NVFP4+CSF / MXFP8 `lm_head` + **`4o6kv`** | **~24–30 GiB** (`4K–8K` ctx, `max_c=2`, disk/UMA PLE) | Full Hyperflare hybrid suite: `ContinuationPool` (GDN+conv), QSA sparse attention, **`4o6kv` 4-bit KV**, PLE offload, sparse top-k `DFlash2` (`B/D/W/P`), `CheckpointOverlay` steering sidecars. |
+| **Stage 2 (Looped-Core + Ring Verify)** | **M3** | **`Inkling-2-Mini`** (+ `DFlash2`, looped `6..17×3`, `SiTU`, `sconv`, `attn_res`) | NVFP4 + MXFP8 | **~20–24 GiB** (`4K–16K` ctx, `max_c=2..4`) | Looped physical layers, zero-copy 10-entry rotated ring verify (`#120`), 3-launch batched verify commits, vision packing, PHOTON (`C=4`) readiness. |
+| **Stage 3 (1× M5 Ultra 256 GB)** | **M4** *(Deferred to Studio arrival)* | `Qwen4-35B-A3B`, `Inkling-2-Mini`, **`GLM-5.3-Flash`** (177 GB, 11 indexed-MLA + KDA) | MXFP4 / INT4 `QA8` / NVFP4 | **~100–210 GiB** (256K–1M ctx, C32–C64+) | Beats every Mac engine on prefill, decode, C64+ concurrency, and passes sustained 128k/256k gate (`≥90% / ≥85%`). |
+| **Stage 4 (2× & 4× M5 Ultra `lattice`)** | **M5** *(Deferred to Studio arrival)* | **`DeepSeek-V4.1-Flash-1017`** (native MXFP4 + CSF + MLA + DSpark + 188.8 GiB Engram) | **Native MXFP4 + CSF** | **456 GB (2×) / 912 GB (4×)** | TB5 RDMA/JACCL overlapped collectives, row-sharded prefill (`#23`), LCM multi-TP `ingot`s (`#831`), Engram SSD streaming (2×) & UMA residency (4×), `lattice` signed grants. |
 
 ### Performance Targets (M5 Ultra Ladder, Formula-Backed Estimates)
 
@@ -149,41 +215,204 @@ Therefore `superalloy` defines **Mac-native primary formats** and treats NVFP4 s
 | `DeepSeek-V4.1-Flash` Decode C1, 4× M5 Ultra (TP4) | 220–300 tok/s | 215–290 | 200–270 | 190–250 |
 | `DeepSeek-V4.1-Flash` Prefill, 4× M5 Ultra | 3,000–4,200* | 2,600–3,600* | 1,400–1,900* | 800–1,100* |
 
-*\*Assumes proven 223 TOPS INT8 ceiling; revises upward if M0 measures native macOS 27 `metal_fp4_e2m1_format × metal_fp4_e2m1_format` above 223 TOPS on M5 silicon.*
+*\*Assumes proven 223 TOPS INT8 ceiling; revises upward if M0 measures native macOS 27 `half × metal_fp4_e2m1_format` or `metal_fp4_e2m1_format × metal_fp4_e2m1_format` above 223 TOPS on M5 silicon.*
 
 **Multi-Node TP Tax:** At C1, ~122 collectives/token × ~36 µs JACCL ≈ 4.4 ms/token serial overhead. Track **collective ms/token** as a first-class metric and overlap reduce-scatter/all-reduce with residual-add, RMSNorm, and shared-expert GEMMs (`#175`, `#19`).
 
 ---
 
-## 6. Verification & Kernel Discipline
+## 7. Concrete Engineering Specifications for M0 & M1
 
-1. **Every `grain` MSL kernel must pass the 4-artifact `metal-kernel` gate:**
-   - Reference parity vs. FP64/PyTorch at rows `1, 8, 64, 512, 2048`.
-   - Boundary shape sweep (`tile ± 1`, `N % 32 ± 1`, `K % 256 ± 64`).
-   - Poisoned-buffer replay (zero/poison all disposable scratch before replay).
-   - Roofline measurement against *measured* device BW and compute ceilings.
-2. **Whole-Engine Qualification Harness:** Replays a command catalog (prefill, `TerminalPrefill`, `MIXED`, verify, rollback, preemption, SSD restore) through both `smelt debug-serve --direct` and Rust `forge`, checking logit parity, inactive-row sentinel isolation, zero steady-state allocation, per-slot RNG continuity, and clean shutdown drain.
-3. **Formal Verification:** Rust unit/property tests, Kani proofs for sequential Rust bounds, TLA+ specs for async `temper`/`lattice` lifecycles.
+### 7.1 Three-Repository Directory, Crate & Package Blueprint
+
+#### Repo 1: `/Users/jg/Code/grain` (`grain` — Leaf MSL 4.1 Kernel Repo)
+```text
+grain/
+  pyproject.toml                     # Python package `grain` (zero dep on superalloy or alloys)
+  include/grain/
+    common.h                         # MSL 4.1 macros, 64-bit stride helpers, base-2 softmax constants
+    packed_numeric.h                 # Wrappers over <metal_packed_numeric> pack/unpack & power-of-2 row scale
+    abi/                             # C/MSL shared #[repr(C)] kernel argument structs (static_assert sized)
+      linear.h  attention.h  norm_rope.h  state.h  sampling.h
+  kernels/
+    linear/                          # gemm_bf16, mxfp4_gemm, mxfp8_gemm, qa8_gemm, act_quant, qmv4, qmv8, nvfp4_w4a16
+    norm_rope/                       # rmsnorm, residual_rmsnorm, qk_norm_rope, swiglu
+    attention/                       # paged_kv_write, paged_decode, paged_extend, flash_prefill_nax, kv_4o6
+    moe/                             # (M2+) router_topk, moe_mxfp4, moe_qa8, moe_nvfp4, fc2_scatter, situ
+    state/                           # state_copy (init/snapshot/restore), save_hidden, gather_rows
+    sampling/                        # philox_sample, penalty_hist, logprobs_topk, completion_finalize
+  python/grain/
+    __init__.py  catalog.py  specialize.py  tuning_space.py
+  harness/                           # Standalone ObjC++20 + Python 4-artifact metal-kernel gate & check_kernel.py
+  benchmarks/                        # M0 bandwidth, matmul2d roofline, & dispatch microbenchmarks
+```
+
+#### Repo 2: `/Users/jg/Code/superalloy` (`superalloy` — Core Engine Repo)
+Independent Rust crates sharing `--target-dir superalloy-cli/target` (mirroring Hyperflare's no-workspace per-crate `Cargo.lock` discipline, or workspace-free explicit manifests) plus recipe-free Python `smelt`:
+```text
+superalloy/
+  pyproject.toml                     # Python package `smelt` (depends on `grain`, `superalloy_crucible`, `torch`, `transformers`, `safetensors`)
+  flux/                              # crate `superalloy-flux`: mmap, F_NOCACHE, preadv, flock, mlock, P-core QoS, sysctl/working-set probe, page-cache drop
+  quench/                            # crate `superalloy-quench`: build.rs + include/quench.h + csrc/quench.mm + safe Rust HAL
+  ingot/                             # crate `superalloy-ingot`: proto/{runtime_core,core}.proto, 16 KiB safetensors, PreparedContract, Ed25519 ProtectedCore, .verified cache
+  temper/                            # crate `superalloy-temper`: HostStore, GDSF-clock Index, F_NOCACHE DiskStore, BLAKE2b records (zero Metal dep)
+  temper-mgr/                        # crate `superalloy-temper-mgr`: cross-process shared record service (`temper` binary)
+  forge/                             # crate `superalloy-forge`: NativeModel relocator, PrefixCheckpointCache, UsefulWorkScheduler, 2-frame ProgramExecutor, tokenizers/Jinja/llguidance, Axum HTTP/SSE/WS
+  lattice/                           # crate `superalloy-lattice`: multi-Mac signed grants & TB5 RDMA/JACCL (feature-gated stub in M1–M4; active in M5)
+  superalloy/                        # crate `superalloy`: shared app library (Hub HTTP/2 downloader, trust store, session lifecycle)
+  superalloy-cli/                    # crate `superalloy-cli`: `superalloy` binary (`run`, `export`, `inspect`, `sign`, `trust`, `doctor`, `models`)
+  crucible/                          # crate `superalloy-crucible` (PyO3 `superalloy_crucible`): prep arena, MTL4Compiler/Archive bridge, LCM 16 KiB exporter, `qualification` replay worker
+  smelt/
+    cli/                             # `smelt` CLI runner accepting external `recipes: Sequence[Recipe]`
+    preparation/                     # core_storage.py, scratch.py, persistent.py, contract.py, programs.py, tuning.py, runtime_core.py, runtime_core_pb2.py
+    components/                      # STRICTLY the 13 forge-ABI modules: capacity, collectives, completion, engram, grain_sampling, logprobs, ngram_delivery, readiness, sampling, state, state_transfer, vision_delivery, vision_state
+    direct/                          # Diagnostic `smelt debug-serve --direct [--eager]`
+  tests/
+    preparation/test_core_boundary.py
+```
+
+#### Repo 3: `/Users/jg/Code/alloys` (`alloys` — Official Model Recipes Repo)
+```text
+alloys/
+  pyproject.toml                     # Python package `alloys` (depends on `smelt[prepare]` and `grain`; script `alloys = "alloys.cli:main"`)
+  alloys/
+    cli.py                           # Passes official Recipe catalog to smelt.cli.main(...)
+    components/                      # linear.py, embedding.py, vocabulary.py, rmsnorm.py, rope.py, attention.py, sampling_ defaults
+    recipes/
+      qwen3_dense/                   # M1 Stage 0 recipe (`Qwen/Qwen3-4B`: BF16, MXFP4, INT4 QA8)
+      gpt_oss/  qwen4_moe/  inkling2/  glm53/  deepseek41/   # M2–M5 recipes
+    fixtures/                        # Deterministic finite operator tuning fixtures
+    reference/                       # FP64 / canonical PyTorch numerical reference modules
+  qualify/
+    qualify_stage0.py                # End-to-end replay, poisoned-scratch, Philox RNG, & SSD-restore qualification driver
+  tests/
+```
 
 ---
 
-## 7. Milestones & Hard Gates
+### 7.2 Exact `quench` C-ABI Contract (`quench/include/quench.h`)
 
-| # | Milestone | Hardware & Model | Hard Exit Gate |
+`quench` is the sole Metal 4 boundary in `superalloy`. All ObjC++ objects stay inside `csrc/quench.mm` under ARC (`@autoreleasepool` per FFI entry); Rust interacts strictly through `#[repr(C)]` pods and opaque handles, crossing FFI **once per command-buffer chunk** on the serving hot path:
+
+- **Opaque Handles:** `QuenchDevice`, `QuenchQueue`, `QuenchAllocator`, `QuenchCmdBuf`, `QuenchResidencySet`, `QuenchBuffer`, `QuenchHeap`, `QuenchTensor`, `QuenchCompiler`, `QuenchArchive`, `QuenchPipeline`, `QuenchSharedEvent`, `QuenchCounterHeap`.
+- **Status & Error Reporting (`QuenchStatus`):** `QUENCH_OK = 0`, `QUENCH_ERR_INVALID_ARG`, `QUENCH_ERR_UNSUPPORTED_DEVICE`, `QUENCH_ERR_COMPILE`, `QUENCH_ERR_ARCHIVE`, `QUENCH_ERR_TIMEOUT` (`MTL4CommandQueueErrorTimeout`), `QUENCH_ERR_NOT_PERMITTED`, `QUENCH_ERR_OOM` (`MTL4CommandQueueErrorOutOfMemory`), `QUENCH_ERR_ACCESS_REVOKED`, `QUENCH_ERR_INTERNAL`; paired with thread-local `const char* quench_last_error(void)` so `forge::ExecutionError` retains the exact Metal operation, domain, numeric code, and localized failure reason.
+- **Device Discovery & Capabilities (`QuenchDeviceInfo`):**
+  - `quench_device_open(uint32_t ordinal, QuenchDevice** out)` + `quench_device_info(const QuenchDevice*, QuenchDeviceInfo* out)` returning `name[128]`, `supports_metal4`, `supports_apple10_nax`, `supports_placement_sparse`, `recommended_max_working_set_bytes`, `current_allocated_bytes`, `max_buffer_length`, and `timestamp_frequency_hz` (`[device queryTimestampFrequency]`). Fails with `QUENCH_ERR_UNSUPPORTED_DEVICE` if `!supports_metal4`.
+- **Zero-Copy & Shared Buffers / Multi-Plane Tensors / Residency:**
+  - `quench_buffer_alloc(QuenchDevice*, size_t len, uint32_t flags, QuenchBuffer** out)` (`MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked`; Metal 4 synchronizes via explicit barriers/events, never implicit hazard tracking!).
+  - `quench_buffer_wrap_nocopy(QuenchDevice*, void* page_aligned_ptr, size_t page_aligned_len, void (*dealloc)(void*, size_t, void*), void* ctx, QuenchBuffer** out)` — enforces `ptr % 16384 == 0 && len % 16384 == 0` for zero-copy `mmap`'d `ingot` weights.
+  - `quench_buffer_gpu_address(const QuenchBuffer*) -> uint64_t` and `quench_buffer_contents(const QuenchBuffer*) -> void*`.
+  - `quench_tensor_create(QuenchDevice*, const QuenchTensorDesc* desc, QuenchTensor** out)` — wraps `[MTLBuffer newTensorWithDescriptor:offset:error:]` for single-plane tensors and `[MTLDevice newTensorWithDescriptor:attachments:error:]` for `UE8M0` block-32 multi-plane MXFP4/MXFP8 tensors (validating `K % 32 == 0`, 128-byte offsets, and 128-byte `strides[1]`), exposing `quench_tensor_resource_id(const QuenchTensor*) -> uint64_t` (`MTLResourceID`).
+  - `quench_residency_set_create`, `quench_residency_add_buffers`, `quench_residency_add_tensors`, `quench_residency_add_pipelines`, `quench_residency_commit`, `quench_residency_allocated_bytes`, and `quench_queue_add_residency_set`.
+- **Preparation-Time Compilation & Zero-JIT Archive Loading:**
+  - `quench_compiler_create(QuenchDevice*, bool capture_binaries, QuenchCompiler** out)` — attaches `MTL4PipelineDataSetSerializer` with `MTL4PipelineDataSetSerializerConfigurationCaptureBinaries` (`2`) only.
+  - `quench_compiler_compile_library(QuenchCompiler*, const char* msl_utf8, size_t len, const char* include_dir, ...)` — sets `MTLLanguageVersion4_1`.
+  - `quench_compiler_build_pipeline(QuenchCompiler*, ..., const char* fn_name, const char* archive_label, uint32_t req_threads_x, bool support_icb, QuenchPipeline** out)`.
+  - `quench_compiler_flush_archive(QuenchCompiler*, const char* file_path) -> QuenchStatus`.
+  - `quench_archive_open(QuenchDevice*, const char* verified_file_path, QuenchArchive** out)` — opens `verified_file_path` via **both** `newLibraryWithURL:` and `newArchiveWithURL:`.
+  - `quench_archive_load_pipeline(QuenchArchive*, const char* fn_name, const char* archive_label, uint32_t req_threads_x, bool support_icb, QuenchPipeline** out)` — zero MSL source, zero JIT.
+- **Batched Zero-Overhead Step Encoding & Submission (`quench_encode_and_commit`):**
+  ```c
+  typedef struct {
+      uint8_t  slot;          // 0..30 (MTL4ArgumentTable maxBufferBindCount = 31)
+      uint8_t  kind;          // 0 = MTLGPUAddress (buffer+offset), 1 = MTLResourceID (MTLTensor)
+      uint16_t _pad;
+      uint64_t value;         // Resolved 64-bit GPU address or MTLResourceID
+  } QuenchArgBinding;
+
+  typedef struct {
+      uint32_t op_type;       // 0 = ComputeDispatch, 1 = BufferCopy, 2 = BufferFill
+      uint32_t pipeline_idx;  // Index into loaded QuenchPipeline table (for ComputeDispatch)
+      uint32_t grid[3];       // threadgroupsPerGrid (or copy byte size in grid[0])
+      uint32_t tg[3];         // threadsPerThreadgroup
+      uint32_t tg_mem_bytes;  // [[threadgroup(0)]] dynamic shared memory (multiple of 16, or 0)
+      uint32_t arg_offset;    // Start index in flat QuenchArgBinding slice
+      uint16_t arg_count;     // Number of bindings to update in MTL4ArgumentTable before dispatch
+      uint16_t barrier_before;// Bitmask: 0=none, 1=exec-only (VisibilityNone), 2=device-flush (VisibilityDevice)
+  } QuenchOpDesc;
+  ```
+  `quench_submit_program(QuenchQueue*, QuenchAllocator* frame_alloc, QuenchCmdBuf* cbs, size_t n_cbs, uint32_t ops_per_cb_split, QuenchPipeline* const* pipelines, const QuenchOpDesc* ops, size_t n_ops, const QuenchArgBinding* bindings, QuenchCounterHeap* timestamps, uint32_t ts_start_idx, uint64_t resolve_buf_gpu_addr, QuenchSharedEvent* fence_event, uint64_t signal_value, QuenchCommitCallback on_error_cb, void* cb_ctx)`:
+  - Encodes the entire `Program` (splitting across `cbs[0..n_cbs]` every `ops_per_cb_split` ops), writes start/end GPU timestamps into `MTL4CounterHeap`, resolves timestamps, commits `[queue commit:cbs count:n_cbs options:opts]`, and calls `[queue signalEvent:fence_event value:signal_value]` in **one C-ABI call**.
+
+---
+
+### 7.3 M0 Execution Specification — Metal 4 Roofline & `quench` Spike (Local M5 Pro 64 GB)
+
+**Scope:** Implement `superalloy/quench/`, `superalloy/flux/` (memory/SSD probe subset), and `grain/{include,harness,benchmarks}/`. No `smelt`/`forge` model runtime code yet. All artifacts and raw JSON measurements land on disk (`research/m0-m5pro-roofline.{json,md}`).
+
+| Deliverable | Exact Measurement Matrix | Hard M0 Exit Gate |
+|---|---|---|
+| **M0.1 Streaming UMA Bandwidth Ceiling** | Device read-only (vectorized `uint4` reduction), write-only, and copy (`A → B`) across `64 MiB, 256 MiB, 1 GiB, 4 GiB` `MTLResourceHazardTrackingModeUntracked` buffers registered in a queue-level `MTLResidencySet`. Warmup 10 iters, median/p95 of 100 timed GPU-counter-heap iters. | Establish authoritative M5 Pro 20-core `BW_read`, `BW_write`, `BW_copy` GB/s denominators (expected ~290–320 GB/s). Zero page faults; `allocatedSize` matches planned bytes. |
+| **M0.2 `matmul2d` & `qmv` Compute/BW Matrix** | `M ∈ {1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 2048, 4096}` × `(N, K) ∈ {(4096, 4096), (5120, 5120), (11008, 4096), (4096, 2880 [padded S=3072])}` across tiles `{32×32, 64×32, 64×64, 128×64}` (`execution_simdgroups<4>`) for all 8 paths: (1) `bfloat×bfloat→float`, (2) `half×half→float`, (3) `int8×int8→int32`, (4) `QA8` (`act_quant_int8_g64` + `int8×int4b→int32` + epilogue), (5) `bfloat×int4b` per-g64 vs TG-dequant+long-K `bfloat×bfloat`, (6) `half×MXFP4 (UE8M0 g32)` (`tensor_handle` vs `tensor_inline` + **per-row power-of-two `bfloat→half` pre-scale**), (7) `MXFP4×MXFP4→float` (`bfloat→MXFP4` pack + MMA), (8) `MXFP8×MXFP8→float` (`bfloat→MXFP8` pack + MMA), plus `qmv4` (`MXFP4` & `QA8`) at `M=1..64`. | Every kernel passes all 4 `metal-kernel` gate artifacts (including `|x| = 1e5` BF16 outlier test proving `half×MXFP4` pre-scale never overflows to `NaN`/`Inf`, plus `K=2880→3072` padded stride parity). Produces exact per-format TFLOPS/TOPS table and `qmv`→`matmul2d` `M_cross` crossover table. |
+| **M0.3 Zero-MSL, Zero-JIT `MTL4Archive` Proof** | Serialize all M0 pipelines via `quench_compiler_flush_archive` (`CaptureBinaries` = `2`). Spawn a separate process with zero MSL strings and zero `QuenchCompiler`, load all PSOs via `quench_archive_open` + `quench_archive_load_pipeline`, and replay. | 100% bit-exact output match vs compiled PSOs; mean PSO load latency **`< 0.5 ms`**; zero runtime compiler invocations. |
+| **M0.4 1,000-Dispatch Step Latency Shootout** | Replay a 1,000-op synthetic transformer step (realistic buffer bindings + intra-pass barriers) over 10,000 iterations comparing: (a) `quench_submit_program` with `CB_SPLIT ∈ {0 [single CB], 250, 500}` across 2 pipelined frames (`MTL4CommandAllocator[2]` + `MTLSharedEvent`) vs (b) `MTLIndirectCommandBuffer` (`optimizeIndirectCommandBuffer:`). | Winning path achieves **`< 150 µs` host CPU encode time/step** and **`< 100 µs` inter-step GPU idle gap** (`counterHeap` end-to-next-start); memory RSS and allocator heap sizes remain **strictly flat (`0 B` drift)** from iter 100 to 10,000. |
+| **M0.5 `flux` `F_NOCACHE` NVMe & Zero-Copy `mmap` Probe** | Benchmark (a) `mmap` + `quench_buffer_wrap_nocopy` 16 KiB-aligned 4 GiB weight load + page-cache release vs (b) `fcntl(F_NOCACHE)` `pread` at 2 MiB sequential waves and 1/2/4-worker 16 KiB & 64 KiB random gathers. | Zero-copy `newBufferWithBytesNoCopy:` verified with `MTLResidencySet`; NVMe GB/s and 16 KiB random IOPS recorded to size `temper` write waves and PLE/Engram reader threads. |
+
+---
+
+### 7.4 M1 Execution Specification — Stage 0 End-to-End Skeleton (Local M5 Pro 64 GB)
+
+**Scope:** Bring up the complete 3-repo stack (`grain` + `superalloy` [`flux`, `quench`, `ingot`, `temper`, `forge`, `crucible`, `smelt`, `superalloy`, `superalloy-cli`] + `alloys` [`qwen3_dense`, `qualify_stage0.py`]) on **`Qwen/Qwen3-4B`** (`36` layers, `H=2560`, `I=9728`, `32` Q heads / `8` KV heads, `D=128`, QK-RMSNorm, RoPE, SwiGLU) under an active serving residency ceiling of **`≤ 8 GiB`** (`≤ 12 GiB` preparation peak).
+
+1. **Three Qualified Export Arms from One `alloys/recipes/qwen3_dense/` Recipe:**
+   - **Arm A (Exact Reference):** `BF16` weights + `BF16` KV (`~7.6 GiB` weights + KV).
+   - **Arm B (Mac-Native Float):** `MXFP4` (`UE8M0` g32) linear projections + `BF16` K/V projections, norms & `lm_head` + `FP8` (`E4M3`) KV (`~2.4 GiB` weights).
+   - **Arm C (Mac-Native Integer):** Signed `INT4` g64 `QA8` linear projections + `BF16` K/V projections, norms & `lm_head` + `FP8` (`E4M3`) KV (`~2.5 GiB` weights).
+2. **Captured `Program` Catalog & Capacities (Validated Identically in `smelt` & `forge`):**
+   - `max_active = 4` (`C = 4`, `T = completion_token_capacity = 8`);
+   - `Init`, `Restore`, `Snapshot`, `Decode`, and `Resume` at `B ∈ {1, 2, 4}`;
+   - `Prefill` (encoder-only) and `TerminalPrefill` at `B = 1`, token capacities `{128, 256, 512, 1024, 1536, 2048}` (`prefill_chunk_size = 2048`);
+   - `Mixed` at `B ∈ {2, 4}`, `W = 1`, `prefill_capacity ∈ {128, 256, 512}`;
+   - `page_tokens = 64` (4-page contiguous allocator), `context_limit = 32768`, `ContinuationPool` (`row 0` null + execution rows + snapshot rows, 256 B aligned).
+3. **Mandatory M1 `grain` Kernel Set (Every Kernel Passing All 4 `metal-kernel` Artifacts):**
+   - `rmsnorm` & fused `residual_rmsnorm` (FP32 sum-of-squares & gains);
+   - Fused `qk_rmsnorm_rope` + independent `paged_kv_write` (BF16 & FP8 KV planes; negative slot mask);
+   - Linear family (`gemm_bf16`, `qmv4_mxfp4`, `gemm_mxfp4` with per-row $2^e$ `bfloat→half` pre-scale, `act_quant_int8_g64` + `gemm_qa8`, `qmv4_qa8`, `swiglu`);
+   - Paged GQA attention (`D=128`, `GQA=4`): `paged_decode` (`M=1`, split-KV), `paged_extend` (`M=2..256`, zero KV gather), `flash_prefill_nax` (`M >= 256`);
+   - State & GPU sampling family (`state_copy`, `save_hidden`, `gather_rows`, `penalty_hist_init`, `philox_sample` [temperature/top-k/top-p/min-p/penalties/`llguidance` mask], `logprobs_topk` [20/128 raw pre-filter FP32], `completion_finalize` [`(16+T)` records]).
+4. **Eight Hard M1 Exit Gates (100% Required Before Starting M2):**
+   - **G1 — Boundary Integrity:** `pytest tests/preparation/test_core_boundary.py` passes; `cargo test --locked --release` passes across `flux`, `quench`, `ingot`, `temper`, `temper-mgr`, `forge`, `superalloy`, `superalloy-cli`.
+   - **G2 — Signed 16 KiB `ingot` Export & Inspection:** Both directory-cache and packed single-file `.safetensors` cores verify Ed25519 `ProtectedCore` signatures, 16 KiB payload alignment, and `superalloy inspect --json` output.
+   - **G3 — Zero-Python, Zero-JIT, Zero-Alloc Native Startup:** `superalloy run INGOT` starts in **`< 2.0 s`** warm; `otool -L` and runtime VM checks confirm zero `libpython` and zero `MTL4Compiler` invocations; 1,000 multi-turn requests allocate **`0 B`** of new `MTLBuffer`/`MTLHeap` memory after startup.
+   - **G4 — Poisoned-Scratch & Replay Qualification (`qualify/qualify_stage0.py`):** Interleaves `Prefill → TerminalPrefill → Decode → Mixed → Snapshot → Restore → Resume` with **every `ScratchArena` byte overwritten with `0x7FC0_DEAD` (`NaN` / poison) before every step**. Asserts:
+     - Byte-exact immutability of `ContinuationPool` row `0` and all inactive request slots;
+     - Full-prefill vs chunked-prefill+decode parity (Arm A BF16 top-1 agreement $\ge 99.5\%$ / max logit drift within measured NAX repeatability; Arms B & C KL divergence vs BF16 reference $< 0.015$ on qualification corpus);
+     - **Bit-identical sampled token trajectories** for a seeded request regardless of whether it runs alone at `B=1` or co-scheduled with 3 noisy requests at `B=4` (Philox subsequence isolation).
+   - **G5 — GDSF-Clock + `temper` `F_NOCACHE` NVMe Round-Trip:** Forces UMA checkpoint eviction under cache pressure, verifies `compact_ancestor` on single-child chains, restores evicted checkpoints from NVMe via coalesced tickets (including 2-request shared-prefix fan-out where request #1 cancels mid-read without disturbing request #2), and matches un-evicted continuation logits.
+   - **G6 — Frontend, Streaming & Grammar Conformance:** Passes automated conformance suite for `/v1/chat/completions` (JSON + SSE), `/v1/responses` (SSE + WebSocket), `/v1/messages` + `/v1/messages/count_tokens`, `llguidance` JSON-schema tool calls (verifying `superalloy_constrained_max_inflight == 1`), byte-exact multi-byte UTF-8 boundary streaming without retraction, `return_token_ids` / `return_token_timestamps`, and HTTP `400 / 401 / 429 / 503 / 500` responses.
+   - **G7 — Poisoned-Executor Fail-Stop & Clean Drain:** Fault-injection test confirms any completion-record violation or queue error permanently poisons the executor (`HTTP 500`, `/health` `503`), and clean `SIGTERM` drains active GPU work and `temper` disk writes before exiting `0` within `5 s`.
+   - **G8 — M5 Pro Performance Floor:** Arm B/C (`Qwen3-4B` 4-bit) C1 decode achieves **$\ge 75\%$ of M0.1 measured streaming memory-bandwidth roofline** (`~85–110+ tok/s` on M5 Pro 20-core) with host command-buffer encode time **`< 150 µs/step`**.
+
+---
+
+## 8. Milestones Summary (M0–M5)
+
+| # | Milestone | Execution Host | Hard Exit Gate |
 |---|---|---|---|
-| **M0** | **macOS 27 Metal 4 Roofline & `quench` Spike** | Local **M5 Pro 64 GB** | Measure real M5 Pro BW + `matmul2d` TFLOPS/TOPS for `BF16`, `FP16`, `INT8×INT8`, `INT8×INT4`, `FP16×FP4`, `FP4×FP4`, `FP8×FP8`, and multi-plane `UE8M0` MXFP4/MXFP8. Prove `MTL4Compiler → MTL4PipelineDataSetSerializer → MTL4Archive` zero-JIT load and `MTL4CommandBuffer` replay from Rust via `quench`. Benchmark encoder replay vs. reusable CB / ICB. |
-| **M1** | **Full 1:1 Skeleton on Stage 0 Dense Model** | Local **M5 Pro 64 GB** (`≤ 8 GiB`, `Qwen3/3.5-4B`) | Build `ingot`, `crucible`, `smelt`, `forge`, `quench`, `grain`, `temper`, `flux`. Export signed `ingot`; serve via zero-Python Rust `forge` with packed `TerminalPrefill`, `MIXED` steps, GDSF-clock cache, `F_NOCACHE` SSD restore, OpenAI SSE/WS API, and poisoned-scratch qualification passing 100%. |
-| **M2** | **Mac-Native MXFP4 MoE + `Qwen4-35B-A3B` Hybrid** | Local **M5 Pro 64 GB** (`≤ 32 GiB`, `GPT-OSS-20B` & `Qwen4-35B-A3B`, `4K–8K` ctx) | Land gated `grain` kernels for MXFP4/MXFP8/QA8/NVFP4 MoE, GDN recurrent state, QSA sparse attention, **`4o6kv` 4-bit KV**, PLE offload, and sparse top-k `DFlash2` speculation. Full reference parity, `xtalk`, needle, and math checks pass. |
-| **M3** | **`Inkling-2-Mini` Looped-Core + Ring Verify** | Local **M5 Pro 64 GB** (`≤ 36 GiB`, `4K–16K` ctx, `max_c=2..4`) | Land looped physical layers, zero-copy 10-entry rotated ring verify (`#120`), 3-launch batched verify commits, `SiTU` MoE, `sconv`, `attn_res`, and vision packing. Full qualification + prefix restore `< 0.5 s`. |
-| **M4** | **Single-Node `M5 Ultra` Concurrency & 256k Gate** | **1× M5 Ultra 256 GB** (`Qwen4-35B`, `Inkling-2`, `GLM-5.3-Flash`) | Beat `inferd` / `oMLX` / `Splash` across prefill, C1 decode, and C32–C64+ concurrency; hit `decode(128k) ≥ 90%` and `decode(256k) ≥ 85%` of 8k rate on the same binary. |
-| **M5** | **Multi-Mac `lattice` TP2/TP4 + `DeepSeek-V4.1-Flash`** | **2× & 4× M5 Ultra 256 GB** | Overlapped TB5 RDMA/JACCL collectives, row-sharded prefill (`#23`), LCM canonical multi-TP `ingot`s (`#831`), Engram SSD streaming (2×) & UMA residency (4×), `lattice` signed grants. Gates: `≥1.6×` decode at TP2, `≥2.3×` at TP4, 256k sustained gate passed, single-rank fault containment verified. |
+| **M0** | **macOS 27 Metal 4 Roofline & `quench` Spike** | **Local M5 Pro 64 GB** | Pass §7.3 M0.1–M0.5: measured UMA BW, 8-path `matmul2d`/`qmv` roofline + `K=2880→3072` & `bfloat→half` $2^e$ pre-scale proofs, `<0.5 ms` zero-MSL/zero-JIT `MTL4Archive` load, `<150 µs` 1,000-op step encode with `0 B` drift, and `F_NOCACHE` NVMe/zero-copy `mmap` baselines. |
+| **M1** | **Full 1:1 Skeleton on Stage 0 (`Qwen3-4B`)** | **Local M5 Pro 64 GB** (`≤ 8 GiB`) | Pass §7.4 G1–G8 across BF16, MXFP4, and INT4 `QA8`: 3-repo boundary test, signed 16 KiB `ingot`, zero-Python/zero-JIT/zero-alloc `forge`, poisoned-scratch replay, Philox batch invariance, GDSF-clock + `F_NOCACHE` SSD restore, SSE/WS/`llguidance` API, fail-stop, and $\ge 75\%$ BW-roofline C1 decode. |
+| **M2** | **Mac-Native MXFP4 MoE + `Qwen4-35B-A3B` Hybrid** | **Local M5 Pro 64 GB** (`≤ 32 GiB`, `4K–8K` ctx) | Land gated `grain` kernels & `alloys` recipes for `GPT-OSS-20B` (native MXFP4 MoE, `K=2880→3072`, sliding+sink attn) and `Qwen4-35B-A3B` (GDN recurrence, QSA sparse attention, **`4o6kv` 4-bit KV**, UMA/SSD PLE, sparse top-k `DFlash2` `B/D/W/P` speculation, `CheckpointOverlay` steering). Full parity, `xtalk`, needle, and math checks pass. |
+| **M3** | **`Inkling-2-Mini` Looped-Core + Ring Verify** | **Local M5 Pro 64 GB** (`≤ 36 GiB`, `4K–16K` ctx) | Land looped physical layers (`6..17×3`), zero-copy 10-entry rotated ring verify (`#120`), 3-launch batched verify commits, `SiTU` MoE, `sconv`, `attn_res`, and CPU-packed EXIF vision. Full poisoned-scratch qualification + SSD prefix restore `< 0.5 s`. |
+| **M4** | **Single-Node `M5 Ultra` Concurrency & 256k Gate** | **1× M5 Ultra 256 GB** *(next month)* | On `Qwen4-35B-A3B`, `Inkling-2-Mini`, and `GLM-5.3-Flash`: beat `inferd` / `oMLX` / `Splash` across prefill, C1 decode, and C32–C64+ concurrency; pass `decode(128k) ≥ 90%` and `decode(256k) ≥ 85%` of 8k rate per stream and aggregate on the same binary. |
+| **M5** | **Multi-Mac `lattice` TP2/TP4 + `DeepSeek-V4.1-Flash`** | **2× & 4× M5 Ultra 256 GB** *(next month)* | Overlapped TB5 RDMA/JACCL collectives, row-sharded prefill (`#23`), LCM canonical multi-TP `ingot`s (`#831`), Engram SSD streaming (2×) & UMA residency (4×), `lattice` signed grants. Gates: `≥1.6×` decode at TP2, `≥2.3×` at TP4, 256k sustained gate passed, single-rank fault containment verified. |
 
 ---
 
-## 8. Immediate Open Questions (Closed by M0 on This M5 Pro)
+## 9. Verification & Kernel Discipline
 
-1. **Real M5 Pro throughput of macOS 27.2.1 `metal_fp4_e2m1_format × metal_fp4_e2m1_format` and `metal_fp8_e4m3_format × metal_fp8_e4m3_format` (with and without `UE8M0` auxiliary scale planes)** vs. `int8 × int4b_format` (`QA8`) and `bfloat × bfloat`—decides whether MXFP4 or signed INT4 `QA8` is the primary prefill workhorse.
-2. **Lowest host-overhead Metal 4 submission path** for ~700–1,400 dispatches/step (`MTL4ComputeCommandEncoder` fast replay vs. reusable command buffers vs. `MTLIndirectCommandBuffer`).
-3. **FP16 (`half`) activation dynamic range** when pairing with `metal_fp4`/`metal_fp8` `matmul2d` (since `MPPTensorOpsMatMul2d.h` pairs `metal_fp4/fp8` with `half`, not `bfloat`).
-4. **Internal SSD random 4 KiB IOPS and sustained read bandwidth** on M5 Pro / M5 Ultra for sizing `temper` SSD restores and `Engram`/`PLE` disk streaming.
-5. **TB5 RDMA / JACCL collective latency at `M = 1..64`** across 2× and 4× M5 Ultra.
+1. **Every `grain` MSL 4.1 kernel must pass the 4-artifact `metal-kernel` gate before merge:**
+   - **Reference parity** vs. FP64 or verified PyTorch at rows `1, 8, 64, 512, 2048` (including BF16 outlier inputs `|x| = 1e5` on any FP4/FP8/FP16 path).
+   - **Boundary shape sweep** covering `tile ± 1`, `N % 32 ± 1`, and `K % 256 ± 64` (including non-256-aligned `K = 2880` padded-stride tensors).
+   - **Poisoned-buffer replay** filling every disposable scratch/output buffer with `0x7FC0_DEAD` (`NaN`) / `0xA5` before replay to catch uninitialized reads and partial-tile mask bugs.
+   - **Measured roofline report** against *measured* M0.1 streaming bandwidth and M0.2 `matmul2d` compute ceilings on the target Mac (never spec-sheet peaks, and never extrapolated from 20-core M5 Pro to 80-core M5 Ultra without re-running tuning).
+2. **Whole-Engine Qualification Harness (`alloys/qualify/`):** Replays a randomized transition catalog (`Init`, `Prefill`, `TerminalPrefill`, `ScoredPrefill`, `Decode`, `Speculative`, `Mixed`, `Snapshot`, `Restore`, `Resume`, rollback, preemption, `temper` SSD restore) through both diagnostic `smelt debug-serve --direct` and zero-Python Rust `forge`, checking logit parity, inactive-row/null-row byte isolation, zero steady-state GPU allocation, Philox per-slot RNG batch invariance, and clean shutdown drain.
+3. **Formal & Property Verification:** Rust unit/proptest suites, Kani bounded model proofs for sequential `ingot` parser bounds, completion-record validation (`validate_vector`), and cache page/snapshot conservation, plus TLA+ specs (`verification/forge-lifecycle/`) for async two-frame fencing, `temper` ticket lifecycles, and `lattice` rank drain.
+
+---
+
+## 10. Remaining Technical Risks to Prove or Falsify in M0
+
+1. **M5 Pro `half × metal_fp4_e2m1_format` & `metal_fp4_e2m1_format × metal_fp4_e2m1_format` (`UE8M0` g32) Net TOPS vs. `QA8` (`int8_t × int4b_format`):** Both paths require a lightweight activation pre-pass (`bfloat → half` per-row $2^e$ scale vs. `bfloat → int8_t` g64 quantizer). M0.2 measures net end-to-end TFLOPS/TOPS including the pre-pass to decide whether `MXFP4` or `QA8` is the faster prefill workhorse on M5 Apple10 silicon.
+2. **Single-Encoder `MTL4ComputeCommandEncoder` Replay (`CB_SPLIT`) vs. `MTLIndirectCommandBuffer`:** M0.4 determines whether `quench_submit_program`'s single-FFI-call C++ loop (`< 150 µs` target for 1,000 ops) already keeps the M5 Pro GPU 100% saturated across double-buffered frames without needing ICB pipeline residency complexity, or whether ICB wins on 60-layer decode steps.
+3. **macOS Unified-Memory Wired Limit & Page-Cache Interaction Under High Residency:** On 64 GB UMA (`51.84 GiB` `recommendedMaxWorkingSetSize`), file-backed page cache from reading large `.safetensors` checkpoints competes with wired `MTLResidencySet` pages unless dropped via `F_NOCACHE` / `msync(MS_INVALIDATE)`. M0.5 verifies that `flux`'s `F_NOCACHE` + `newBufferWithBytesNoCopy:` leaves full predictable GPU working-set headroom with zero paging stalls.
+4. **Internal M5 Pro NVMe Sustained Random 16 KiB / 64 KiB Direct-Read IOPS:** M0.5 establishes the exact SSD latency/bandwidth envelope for sizing `temper` restore wait-budgets and M2 `Qwen4-35B-A3B` PLE SSD vs. UMA residency modes.

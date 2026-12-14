@@ -12,8 +12,8 @@ optimization discipline 1:1 under a materials-engineering taxonomy.
 - **`crucible`** (`crucible/`) — Rust PyO3 prep bridge, deterministic allocator, LCM assembler & signer (`heliopause`).
 - **`ingot`** (`ingot/`) — Signed 16 KiB-aligned `.safetensors` runtime core + Protobuf `PreparedContract` + embedded `MTL4Archive` (`runtime_core`).
 - **`forge`** (`forge/`) — Pure Rust zero-Python serving runtime: useful-work scheduler, `ContinuationPool`, GDSF-clock prefix cache, replay loop, streaming parser, HTTP/SSE/WS frontend (`helios`).
-- **`quench`** (`quench/`) — Thin ObjC++20 / C-ABI Metal 4 HAL (`MTL4Device`, `MTL4CommandBuffer`, `MTLTensor`, `MTL4Archive`, `MTLResidencySet`).
-- **`grain`** (`grain/`) — MSL 4 + `MetalPerformancePrimitives` GPU kernels (`flashinfer` / `b12x`).
+- **`quench`** (`quench/`) — Thin ObjC++20 / C-ABI Metal 4 HAL (`MTLDevice`, `MTL4CommandQueue`, `MTL4CommandBuffer`, `MTLTensor`, `MTL4Archive`, `MTLResidencySet`).
+- **`grain`** (`grain/`) — MSL 4.1 (`MTLLanguageVersion4_1`) + `MetalPerformancePrimitives` GPU kernels (`flashinfer` / `b12x`).
 - **`temper`** (`temper/`, `temper-mgr/`) — Unified-memory-native tiered prefix cache + `F_NOCACHE` NVMe SSD tier (`selene` / `selene-manager`).
 - **`flux`** (`flux/`) — Host OS primitives: `mmap`, `F_NOCACHE`, locks, P-core pinning (`eos`).
 - **`lattice`** (`lattice/`) — Multi-Mac signed-grant control plane & TB5 RDMA/JACCL transport (`orbit` + `roce`).
@@ -40,13 +40,13 @@ No engine code yet. Research corpora live under `research/`:
 
 ## Core Decisions
 
-- **Language & separation:** Python prepares (`smelt` + `alloys`); Rust serves (`forge` + `temper` + `flux` + `lattice`) with **zero Python at serve time**; `quench` (ObjC++20/C-ABI) bridges Metal 4; `grain` (MSL 4 + MPP) owns GPU kernels.
+- **Language, 3-repo DAG & separation:** Acyclic dependency DAG `grain` (leaf) ← `superalloy` (core) ← `alloys` (recipes), enforced by `tests/preparation/test_core_boundary.py` (`smelt/components/` holds strictly the 13 `forge`-ABI modules and never imports `alloys`). Python prepares (`smelt` + `alloys`); Rust serves (`forge` + `temper` + `flux` + `lattice`) with **zero Python at serve time**; `quench` (ObjC++20/C-ABI) bridges Metal 4; `grain` (MSL 4.1 + MPP) owns GPU kernels.
 - **Weight & KV contract (updated for macOS 27.2.1 + `VERDICT.md`):**
-  - Container is always strictly validated native `safetensors` (16 KiB-aligned inside signed `ingot` cores).
-  - **Primary Mac-native formats:** **OCP `MXFP4`/`MXFP8`** (`E2M1`/`E4M3`, g32, `UE8M0`—exact native macOS 27 `MTLTensor` multi-plane format) and **signed `INT4` g64 affine (`QA8`: `int8 × int4b_format → int32`)** (proven 223 TOPS, BF16-safe, lossless MLX/AWQ/GPTQ/GGUF `Q4_K`/`Q5_K`/`Q4_0` intake).
-  - **Compatibility intake:** **NVFP4** (`E2M1`, g16, `E4M3` + FP32 global, optional CSF) is supported directly via custom MSL kernels for NVIDIA QAD checkpoints (`Qwen4-35B-A3B`, `Inkling-2-Mini`, draft heads) and is **never** lossily converted to integer affine.
+  - Container is always strictly validated native `safetensors` (16 KiB-aligned inside signed `ingot` cores; sub-byte/1-byte `MTLTensor` rows pad `strides[1]` to 128 bytes [`align_up(K, 256)` for 4-bit, `align_up(K, 128)` for 8-bit] with `UE8M0` scale rows strided at `S_elems / 32` bytes and NT `transpose_right = true`).
+  - **Primary Mac-native formats:** **OCP `MXFP4`/`MXFP8`** (`E2M1`/`E4M3`, g32, `UE8M0`—exact native macOS 27 `MTLTensor` / `tensor_blockwise` multi-plane format, paired with per-row power-of-two `bfloat → half` pre-scaling on `half × fp4_e2m1` to preserve BF16 dynamic range) and **signed `INT4` g64 affine (`QA8`: `int8_t × int4b_format → int32_t`)** (proven 223 TOPS, BF16-safe, lossless MLX/AWQ/GPTQ/GGUF `Q4_K`/`Q5_K`/`Q4_0` intake).
+  - **Compatibility intake:** **NVFP4** (`E2M1`, g16, `E4M3` + FP32 global, optional CSF) is supported directly via custom MSL 4.1 kernels (`<metal_packed_numeric>` `unpack<bfloat>`) for NVIDIA QAD checkpoints (`Qwen4-35B-A3B`, `Inkling-2-Mini`, draft heads) and is **never** lossily converted to integer affine.
   - **KV cache:** Native **`4o6kv`** (block-16 `E2M1+E4M3` 4-or-6 L1-MAE), **FP8/INT8**, and **BF16** fallback.
-- **Execution model:** Prepared `Program` catalog per shape bucket, precompiled into `MTL4Archive` via `MTL4Compiler` + `MTL4PipelineDataSetSerializer` during `smelt` (zero runtime shader JIT in `forge`), encoded with `MTL4CommandBuffer` + `MTLResidencySet` + double-buffered `MTL4CommandAllocator`.
+- **Execution model:** Prepared `Program` catalog per shape bucket (with symbolic `(AllocationId, offset)` bindings rebased at load time), precompiled at `MTLLanguageVersion4_1` into fat `[air64 + applegpu]` `MTL4Archive` binaries via `MTL4Compiler` + `MTL4PipelineDataSetSerializer` (`CaptureBinaries` only; loaded via `newLibraryWithURL:` + `newArchiveWithURL:` with zero runtime shader JIT in `forge`), encoded with `MTL4CommandQueue` + `MTL4CommandBuffer` + queue-attached `MTLResidencySet` + fence-gated double-buffered `MTL4CommandAllocator`.
 - **Scheduling & cache:** Useful-work-per-second scheduler over prepared programs (`Prefill`, `TerminalPrefill`, `MIXED`, speculative decode), KV-byte + state-slot admission, GDSF-clock eviction over immutable complete-state prefix checkpoints (`ContinuationPool` + `PageId` planes), zero-copy UMA retention + `F_NOCACHE` NVMe `temper` tier.
 
 ## Rules for this repository
