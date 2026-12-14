@@ -7,7 +7,12 @@ name = "smelt"
 version = "0.1.0"
 description = "Recipe-free model preparation orchestrator and forge-ABI contracts for superalloy"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "numpy>=2.0",
+]
+
+[project.scripts]
+smelt = "smelt.cli.main:main"
 
 [project.optional-dependencies]
 prepare = [
