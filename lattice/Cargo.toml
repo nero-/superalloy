@@ -1,0 +1,17 @@
+[package]
+name = "superalloy-lattice"
+version = "0.1.0"
+edition = "2024"
+description = "Multi-Mac signed-grant control plane and rank coordination contract for superalloy (single-rank M1, TB5 RDMA/JACCL M5-ready)"
+
+[lib]
+name = "superalloy_lattice"
+path = "src/lib.rs"
+
+[dependencies]
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"

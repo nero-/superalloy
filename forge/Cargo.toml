@@ -1,0 +1,36 @@
+[package]
+name = "superalloy-forge"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-Python Metal 4 serving runtime for superalloy: NativeModel symbolic relocator, 2-frame ProgramExecutor, UsefulWorkScheduler, streaming parser, JSON-schema grammar, and Axum HTTP/SSE/WS server"
+
+[lib]
+name = "superalloy_forge"
+path = "src/lib.rs"
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+blake2 = "0.10"
+bytes = "1"
+futures-util = "0.3"
+hex = "0.4"
+http = "1"
+minijinja = "2"
+prost = "0.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+superalloy-flux = { path = "../flux" }
+superalloy-ingot = { path = "../ingot" }
+superalloy-lattice = { path = "../lattice" }
+superalloy-quench = { path = "../quench" }
+superalloy-temper = { path = "../temper" }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+
+[dev-dependencies]
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+http-body-util = "0.1"
+tokio-tungstenite = "0.29"
+tower = { version = "0.5", features = ["util"] }

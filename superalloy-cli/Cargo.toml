@@ -1,0 +1,21 @@
+[package]
+name = "superalloy-cli"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-Python Metal 4 inference CLI (`superalloy` binary: run, inspect, sign, doctor, models, trust)"
+
+[[bin]]
+name = "superalloy"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+hex = "0.4"
+serde_json = "1"
+superalloy = { path = "../superalloy" }
+superalloy-forge = { path = "../forge" }
+superalloy-ingot = { path = "../ingot" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[dev-dependencies]
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }

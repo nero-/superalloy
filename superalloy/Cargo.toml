@@ -1,0 +1,25 @@
+[package]
+name = "superalloy"
+version = "0.1.0"
+edition = "2024"
+description = "Application library for superalloy: session lifecycle, Hub core client, publisher.json trust store, .verified cache management, and Metal 4 hardware doctor"
+
+[lib]
+name = "superalloy"
+path = "src/lib.rs"
+
+[dependencies]
+base64 = "0.22"
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+hex = "0.4"
+prost = "0.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+superalloy-flux = { path = "../flux" }
+superalloy-forge = { path = "../forge" }
+superalloy-ingot = { path = "../ingot" }
+superalloy-lattice = { path = "../lattice" }
+superalloy-quench = { path = "../quench" }
+superalloy-temper = { path = "../temper" }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

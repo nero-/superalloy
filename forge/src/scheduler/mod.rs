@@ -1,0 +1,1201 @@
+//! `UsefulWorkScheduler`: Complete request lifecycle, head-of-line-nonblocking KV-byte +
+//! `SnapshotId` admission, 1-page-ahead growth, memory-repair preemption, GDSF-clock prefix
+//! checkpoints (`superalloy-temper`), coalesced NVMe `RestoreTicket`s, and useful-work-per-second
+//! plan selection.
+
+pub mod cost;
+pub mod learning;
+pub mod policy;
+pub mod refresh;
+pub mod rounds;
+pub mod service;
+pub mod speculation;
+pub mod utility;
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::time::Duration;
+
+use superalloy_ingot::proto::{GraphContract, ProgramKind};
+use superalloy_temper::{
+    CheckpointId, CheckpointPayload, Fence, HostHit, HostStore, OffloadIdentity, PageId,
+    PrefixCheckpointTree, PrefixHistory, RequestId as TemperRequestId, RestoreTicketPool,
+    RetentionRole, SnapshotId, StateMode, StoreEvent, StoreOffer, TicketAttach, TicketId,
+    WaitBudgetPolicy,
+};
+
+use crate::error::ForgeError;
+use crate::executor::{CompletionRecord, CompletionStatus, FrameTiming};
+use crate::scheduler::cost::{CostCatalog, GraphCostKey};
+use crate::scheduler::policy::{
+    select_plan, CatalogProgram, PlannedPhase, PolicyConfig, RunnableRequestView, ScheduledPlan,
+    SelectionReason,
+};
+use crate::scheduler::refresh::RefreshLedgers;
+use crate::scheduler::service::RequestServiceState;
+use crate::scheduler::speculation::{AcceptanceProfile, PopulationPrior};
+
+/// Unique handle identifying one admitted request generation inside the scheduler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RequestHandle {
+    pub id: u64,
+    pub slot: usize,
+    pub generation: u64,
+}
+
+/// Incoming request submitted to [`UsefulWorkScheduler::enqueue_request`].
+#[derive(Debug, Clone)]
+pub struct SchedulerRequest {
+    pub id: u64,
+    pub prompt_tokens: Vec<u32>,
+    pub max_output_tokens: usize,
+    pub seed: u64,
+    pub constrained: bool,
+    pub has_host_stops: bool,
+    pub arrival_ns: u64,
+}
+
+/// Per-request completed token burst emitted by [`UsefulWorkScheduler::complete`].
+#[derive(Debug, Clone)]
+pub struct GeneratedBurst {
+    pub handle: RequestHandle,
+    pub fence: u64,
+    pub tokens: Vec<u32>,
+    pub finished: bool,
+    pub finish_reason: Option<FinishReason>,
+    pub prompt_tokens_consumed: usize,
+    pub total_generated: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinishReason {
+    Stop,
+    Length,
+    Cancelled,
+}
+
+/// Active resident request occupying one execution slot (`1..=max_active`).
+#[derive(Debug, Clone)]
+struct ResidentRequest {
+    handle: RequestHandle,
+    prompt_tokens: Vec<u32>,
+    generated_tokens: Vec<u32>,
+    max_output_tokens: usize,
+    seed: u64,
+    consumed_tokens: usize,
+    constrained: bool,
+    has_host_stops: bool,
+    needs_init: bool,
+    needs_restore: bool,
+    needs_resume: bool,
+    needs_terminal_snapshot: bool,
+    preempting: bool,
+    terminal_since_ns: u64,
+    pinned_checkpoint: Option<CheckpointId>,
+    owned_pages: Vec<PageId>,
+    service: RequestServiceState,
+    acceptance: AcceptanceProfile,
+    last_submitted_fence: u64,
+    cancelled: bool,
+}
+
+#[derive(Debug, Clone)]
+struct WaitingRequest {
+    req: SchedulerRequest,
+    waiting_ticket: Option<TicketId>,
+}
+
+#[derive(Debug, Clone)]
+struct CommittedExecution {
+    plan: ScheduledPlan,
+    fence: u64,
+    participant_handles: Vec<RequestHandle>,
+}
+
+/// Summary counters exported to Prometheus metrics.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SchedulerMetricsSnapshot {
+    pub active_requests: usize,
+    pub queued_requests: usize,
+    pub kv_pages_total: u32,
+    pub kv_pages_used: u32,
+    pub prefix_hits_total: u64,
+    pub prefix_misses_total: u64,
+    pub temper_restores_total: u64,
+    pub temper_spills_total: u64,
+    pub preemptions_total: u64,
+}
+
+/// Complete useful-work-per-second scheduler integrating `superalloy-temper` prefix cache,
+/// GDSF-clock eviction, NVMe `HostStore`, and coalesced `RestoreTicketPool`.
+pub struct UsefulWorkScheduler {
+    pub policy: PolicyConfig,
+    pub costs: CostCatalog,
+    pub ledgers: RefreshLedgers,
+    pub population_prior: PopulationPrior,
+    pub prefix_tree: PrefixCheckpointTree,
+    pub restore_tickets: RestoreTicketPool,
+    pub wait_budget: WaitBudgetPolicy,
+    host_store: Option<Box<dyn HostStore>>,
+    offload_identity: OffloadIdentity,
+    catalog: Vec<CatalogProgram>,
+    max_active: usize,
+    max_sequence_tokens: usize,
+    page_tokens: usize,
+    queue_capacity: usize,
+    next_generation: u64,
+    now_ns: u64,
+    free_slots: VecDeque<usize>,
+    resident: BTreeMap<usize, ResidentRequest>,
+    waiting: VecDeque<WaitingRequest>,
+    inflight: VecDeque<CommittedExecution>,
+    last_completed_fence: u64,
+    /// Active restore payloads waiting for `NativeModel` memory writes (ticket_id -> payload).
+    ready_restores: Vec<(TicketId, CheckpointPayload, Vec<PageId>, SnapshotId)>,
+    prefix_hits_total: u64,
+    prefix_misses_total: u64,
+    temper_restores_total: u64,
+    temper_spills_total: u64,
+    preemptions_total: u64,
+    /// Map of pending restore ticket -> prefix history metadata needed to publish on completion.
+    ticket_meta: HashMap<TicketId, ([u8; 16], Option<CheckpointId>)>,
+}
+
+impl UsefulWorkScheduler {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        model_id: &str,
+        graphs: &[GraphContract],
+        max_active: usize,
+        max_sequence_tokens: usize,
+        page_tokens: usize,
+        page_bytes: u64,
+        row_bytes: u64,
+        total_kv_pages: u32,
+        first_snapshot_row: u32,
+        total_snapshot_rows: u32,
+        queue_capacity: usize,
+        policy: PolicyConfig,
+        host_store: Option<Box<dyn HostStore>>,
+    ) -> Result<Self, ForgeError> {
+        let mut costs = CostCatalog::new(policy.estimate_ttl_ns);
+        let mut catalog = Vec::with_capacity(graphs.len());
+        let mut has_spec = false;
+        for (idx, g) in graphs.iter().enumerate() {
+            let kind = ProgramKind::try_from(g.kind).unwrap_or(ProgramKind::Unspecified);
+            if kind == ProgramKind::Speculative {
+                has_spec = true;
+            }
+            let key = GraphCostKey::from_contract(g);
+            costs.register(key);
+            catalog.push(CatalogProgram {
+                program_index: idx,
+                name: g.name.clone(),
+                kind,
+                contract: g.clone(),
+                cost_key: key,
+            });
+        }
+
+        let state_mode = if has_spec {
+            StateMode::LearnedSpeculation
+        } else {
+            StateMode::Ordinary
+        };
+        let offload_identity = OffloadIdentity::derive(model_id, state_mode);
+        let prefix_tree = PrefixCheckpointTree::new(
+            page_tokens as u64,
+            page_bytes.max(1),
+            row_bytes.max(1),
+            total_kv_pages,
+            first_snapshot_row,
+            total_snapshot_rows,
+        )?;
+
+        let free_slots: VecDeque<usize> = (1..=max_active).collect();
+
+        Ok(Self {
+            policy,
+            costs,
+            ledgers: RefreshLedgers::new(),
+            population_prior: PopulationPrior::new(),
+            prefix_tree,
+            restore_tickets: RestoreTicketPool::new(),
+            wait_budget: WaitBudgetPolicy::default(),
+            host_store,
+            offload_identity,
+            catalog,
+            max_active,
+            max_sequence_tokens,
+            page_tokens: page_tokens.max(1),
+            queue_capacity,
+            next_generation: 1,
+            now_ns: 0,
+            free_slots,
+            resident: BTreeMap::new(),
+            waiting: VecDeque::new(),
+            inflight: VecDeque::new(),
+            last_completed_fence: 0,
+            ready_restores: Vec::new(),
+            prefix_hits_total: 0,
+            prefix_misses_total: 0,
+            temper_restores_total: 0,
+            temper_spills_total: 0,
+            preemptions_total: 0,
+            ticket_meta: HashMap::new(),
+        })
+    }
+
+    pub fn offload_identity(&self) -> OffloadIdentity {
+        self.offload_identity
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.resident.len()
+    }
+
+    pub fn queued_count(&self) -> usize {
+        self.waiting.len()
+    }
+
+    pub fn inflight_count(&self) -> usize {
+        self.inflight.len()
+    }
+
+    pub fn total_tracked_requests(&self) -> usize {
+        self.resident.len() + self.waiting.len()
+    }
+
+    pub fn ingress_limit(&self) -> usize {
+        self.queue_capacity + self.max_active
+    }
+
+    pub fn has_program_kind(&self, kind: ProgramKind) -> bool {
+        self.catalog.iter().any(|p| p.kind == kind)
+    }
+
+    pub fn metrics_snapshot(&self) -> SchedulerMetricsSnapshot {
+        let total = self.prefix_tree.pages.total_pages();
+        let free = self.prefix_tree.pages.free_count() as u32;
+        SchedulerMetricsSnapshot {
+            active_requests: self.resident.len(),
+            queued_requests: self.waiting.len(),
+            kv_pages_total: total,
+            kv_pages_used: total.saturating_sub(free),
+            prefix_hits_total: self.prefix_hits_total,
+            prefix_misses_total: self.prefix_misses_total,
+            temper_restores_total: self.temper_restores_total,
+            temper_spills_total: self.temper_spills_total,
+            preemptions_total: self.preemptions_total,
+        }
+    }
+
+    /// Enqueue a new incoming request, validating capacity bounds upfront.
+    pub fn enqueue_request(&mut self, req: SchedulerRequest) -> Result<(), ForgeError> {
+        if self.total_tracked_requests() >= self.ingress_limit() {
+            return Err(ForgeError::Overloaded);
+        }
+        if req.prompt_tokens.is_empty() {
+            return Err(ForgeError::InvalidRequest(
+                "prompt must contain at least 1 token".to_string(),
+            ));
+        }
+        let max_len = req.prompt_tokens.len() + req.max_output_tokens;
+        if req.prompt_tokens.len() > self.max_sequence_tokens {
+            return Err(ForgeError::Admission(format!(
+                "prompt length {} exceeds max_sequence_tokens {}",
+                req.prompt_tokens.len(),
+                self.max_sequence_tokens
+            )));
+        }
+        // Check initial reservation (prompt + 1 output page) cannot exceed entire pool!
+        let required_pages = self.pages_for_tokens(req.prompt_tokens.len()) + 1;
+        if required_pages > self.prefix_tree.pages.total_pages() as usize {
+            return Err(ForgeError::Admission(format!(
+                "request requires {required_pages} KV pages (prompt={} + 1 output page), exceeding total pool {}",
+                req.prompt_tokens.len(),
+                self.prefix_tree.pages.total_pages()
+            )));
+        }
+        let _ = max_len;
+        self.waiting.push_back(WaitingRequest {
+            req,
+            waiting_ticket: None,
+        });
+        Ok(())
+    }
+
+    /// Advance scheduler wall clock, poll `temper` NVMe restores, and run head-of-line-nonblocking
+    /// admission into free slots.
+    pub fn advance_to(&mut self, now_ns: u64) -> Result<(), ForgeError> {
+        self.now_ns = self.now_ns.max(now_ns);
+        self.poll_temper()?;
+        self.try_admit_waiting()?;
+        if self.resident.is_empty() && self.waiting.is_empty() && self.inflight.is_empty() {
+            self.ledgers.on_idle();
+        }
+        Ok(())
+    }
+
+    /// Take ready NVMe-restored checkpoint payloads so the runtime can write them into GPU UMA
+    /// `KV_PAGES` + `ContinuationPool` buffers before requests run against them.
+    pub fn drain_ready_restores(
+        &mut self,
+    ) -> Vec<(TicketId, CheckpointPayload, Vec<PageId>, SnapshotId)> {
+        std::mem::take(&mut self.ready_restores)
+    }
+
+    /// Poll `superalloy-temper` async `HostStore` events (`Stored`, `Fetched`, `FetchFailed`).
+    pub fn poll_temper(&mut self) -> Result<(), ForgeError> {
+        let Some(store) = self.host_store.as_mut() else {
+            return Ok(());
+        };
+        let mut events = Vec::new();
+        store.poll(&mut events)?;
+        for ev in events {
+            match ev {
+                StoreEvent::Stored { .. } => {
+                    self.temper_spills_total += 1;
+                }
+                StoreEvent::Deferred { .. } => {}
+                StoreEvent::Fetched {
+                    ticket_id,
+                    key,
+                    payload,
+                } => {
+                    if let Ok(completed) = self.restore_tickets.complete(ticket_id, Ok(payload)) {
+                        let meta = self.ticket_meta.remove(&ticket_id);
+                        if let Ok(payload) = completed.result {
+                            let pages = completed.ticket.destination_pages.clone();
+                            let snap = completed.ticket.destination_snapshot;
+                            if let Some((bucket_digest, ancestor)) = meta {
+                                let _ = self.prefix_tree.publish(
+                                    ancestor,
+                                    key,
+                                    bucket_digest,
+                                    pages.clone(),
+                                    snap,
+                                    RetentionRole::Message,
+                                    Fence(self.last_completed_fence),
+                                );
+                            }
+                            self.temper_restores_total += 1;
+                            self.ready_restores.push((ticket_id, payload, pages, snap));
+                        }
+                        // Unblock any waiting requests attached to this ticket.
+                        for w in &mut self.waiting {
+                            if w.waiting_ticket == Some(ticket_id) {
+                                w.waiting_ticket = None;
+                            }
+                        }
+                    }
+                }
+                StoreEvent::FetchFailed {
+                    ticket_id, error, ..
+                } => {
+                    let _ = self.ticket_meta.remove(&ticket_id);
+                    if let Ok(completed) = self.restore_tickets.complete(ticket_id, Err(error)) {
+                        self.prefix_tree.enqueue_retired(
+                            superalloy_temper::RetiredResources {
+                                pages: completed.ticket.destination_pages,
+                                snapshot: Some(completed.ticket.destination_snapshot),
+                                retire_after: Fence(self.last_completed_fence),
+                            },
+                        );
+                    }
+                    for w in &mut self.waiting {
+                        if w.waiting_ticket == Some(ticket_id) {
+                            w.waiting_ticket = None;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Head-of-line-nonblocking KV-byte + `SnapshotId` admission (`PLAN.md §4.C`).
+    ///
+    /// A blocked large prompt never stalls smaller queued requests behind it!
+    fn try_admit_waiting(&mut self) -> Result<(), ForgeError> {
+        let mut idx = 0usize;
+        while idx < self.waiting.len() && !self.free_slots.is_empty() {
+            if self.waiting[idx].waiting_ticket.is_some() {
+                idx += 1;
+                continue;
+            }
+
+            let prompt_len = self.waiting[idx].req.prompt_tokens.len();
+            let history = PrefixHistory::new(self.offload_identity, &self.waiting[idx].req.prompt_tokens);
+
+            // 1. Check UMA GPU prefix checkpoint tree first.
+            let gpu_match = self.prefix_tree.lookup(&history);
+            let resident_consumed = gpu_match
+                .as_ref()
+                .map(|m| m.key.consumed_tokens)
+                .unwrap_or(0);
+
+            // 2. If `temper` NVMe store has a deeper prefix that passes WaitBudgetPolicy,
+            //    attach/create a coalesced RestoreTicket instead of recomputing!
+            if let Some(store) = self.host_store.as_mut() {
+                if let Some(hit) = store.lookup(&history, resident_consumed) {
+                    let replaced = hit.consumed_tokens.saturating_sub(resident_consumed);
+                    if self.wait_budget.evaluate(hit.transfer_bytes, replaced).allowed {
+                        if let Some(tid) = self.initiate_temper_restore(
+                            self.waiting[idx].req.id,
+                            &history,
+                            &hit,
+                            gpu_match.as_ref().map(|m| m.id),
+                        )? {
+                            self.waiting[idx].waiting_ticket = Some(tid);
+                            idx += 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // 3. Reserve uncached prompt pages + 1 output page, evicting unpinned GDSF victims as needed.
+            let uncached_tokens = prompt_len.saturating_sub(resident_consumed as usize);
+            let needed_pages = self.pages_for_tokens(uncached_tokens) + 1;
+            if !self.ensure_free_pages(needed_pages)? {
+                // Non-blocking: skip this request and inspect smaller requests behind it!
+                idx += 1;
+                continue;
+            }
+
+            let Some(owned_pages) = self.prefix_tree.pages.alloc(needed_pages) else {
+                idx += 1;
+                continue;
+            };
+
+            let waiting_item = self.waiting.remove(idx).expect("valid index");
+            let slot = self.free_slots.pop_front().expect("checked non-empty");
+            let generation = self.next_generation;
+            self.next_generation += 1;
+
+            let handle = RequestHandle {
+                id: waiting_item.req.id,
+                slot,
+                generation,
+            };
+
+            let mut pinned_cp = None;
+            let mut needs_restore = false;
+            let mut needs_resume = false;
+            if let Some(m) = gpu_match {
+                self.prefix_tree.pin(m.id)?;
+                let _ = self.prefix_tree.touch(m.id);
+                pinned_cp = Some(m.id);
+                self.prefix_hits_total += 1;
+                if self.has_program_kind(ProgramKind::Restore) {
+                    needs_restore = true;
+                }
+                if m.key.consumed_tokens as usize == prompt_len
+                    && self.has_program_kind(ProgramKind::Resume)
+                {
+                    needs_resume = true;
+                }
+            } else {
+                self.prefix_misses_total += 1;
+            }
+
+            let needs_init = !needs_restore && self.has_program_kind(ProgramKind::Init);
+            let resident = ResidentRequest {
+                handle,
+                prompt_tokens: waiting_item.req.prompt_tokens,
+                generated_tokens: Vec::new(),
+                max_output_tokens: waiting_item.req.max_output_tokens,
+                seed: waiting_item.req.seed,
+                consumed_tokens: resident_consumed as usize,
+                constrained: waiting_item.req.constrained,
+                has_host_stops: waiting_item.req.has_host_stops,
+                needs_init,
+                needs_restore,
+                needs_resume,
+                needs_terminal_snapshot: false,
+                preempting: false,
+                terminal_since_ns: 0,
+                pinned_checkpoint: pinned_cp,
+                owned_pages,
+                service: RequestServiceState::new(self.now_ns),
+                acceptance: AcceptanceProfile::from_population(&self.population_prior),
+                last_submitted_fence: 0,
+                cancelled: false,
+            };
+            self.resident.insert(slot, resident);
+        }
+        Ok(())
+    }
+
+    fn initiate_temper_restore(
+        &mut self,
+        request_id: u64,
+        history: &PrefixHistory,
+        hit: &HostHit,
+        gpu_ancestor: Option<CheckpointId>,
+    ) -> Result<Option<TicketId>, ForgeError> {
+        let req_id = TemperRequestId(request_id);
+        let needed_pages = hit.restore_pages;
+        if self.restore_tickets.get_by_key(&hit.key).is_none() {
+            if !self.ensure_free_pages(needed_pages)?
+                || self.prefix_tree.snapshots.free_count() == 0
+            {
+                return Ok(None);
+            }
+        }
+        let tree = &mut self.prefix_tree;
+        let attach = self.restore_tickets.attach_or_create(
+            req_id,
+            hit.key,
+            gpu_ancestor,
+            hit.transfer_bytes,
+            || {
+                let pages = tree.pages.alloc(needed_pages).ok_or_else(|| {
+                    superalloy_temper::TemperError::Checkpoint(
+                        "insufficient pages for restore".to_string(),
+                    )
+                })?;
+                let snap = match tree.snapshots.alloc() {
+                    Some(s) => s,
+                    None => {
+                        tree.pages.free_pages(pages);
+                        return Err(superalloy_temper::TemperError::Checkpoint(
+                            "insufficient snapshots for restore".to_string(),
+                        ));
+                    }
+                };
+                Ok((pages, snap))
+            },
+        );
+        match attach {
+            Ok(TicketAttach::Created(tid)) => {
+                if let Some(bucket) = history.bucket_digest_at(hit.consumed_tokens) {
+                    self.ticket_meta.insert(tid, (bucket, gpu_ancestor));
+                }
+                if let Some(store) = self.host_store.as_mut() {
+                    store.fetch(hit, tid)?;
+                }
+                Ok(Some(tid))
+            }
+            Ok(TicketAttach::JoinedExisting(tid)) => Ok(Some(tid)),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Grow KV pages 1 page ahead of decode rounds; if memory is exhausted after GDSF eviction,
+    /// preempt the newest eligible idle decoder via terminal checkpoint and re-enqueue at head.
+    pub fn ensure_decode_page_growth(&mut self) -> Result<bool, ForgeError> {
+        let mut need_growth: Vec<usize> = Vec::new();
+        for (&slot, req) in &self.resident {
+            if req.cancelled || req.needs_terminal_snapshot || req.remaining_prompt() > 0 {
+                continue;
+            }
+            let total_tokens = req.consumed_tokens + req.generated_tokens.len() + 1;
+            let needed = self.pages_for_tokens(total_tokens);
+            let pinned_pages = req
+                .pinned_checkpoint
+                .and_then(|cid| self.prefix_tree.full_page_chain(cid).ok())
+                .map(|c| c.len())
+                .unwrap_or(0);
+            if pinned_pages + req.owned_pages.len() < needed {
+                need_growth.push(slot);
+            }
+        }
+
+        let mut preempted_any = false;
+        for slot in need_growth {
+            if !self.ensure_free_pages(1)? {
+                // Memory-repair preemption: pick newest idle decoder other than `slot`.
+                if self.preempt_newest_decoder(Some(slot)) {
+                    preempted_any = true;
+                }
+                continue;
+            }
+            if let Some(pages) = self.prefix_tree.pages.alloc(1) {
+                if let Some(req) = self.resident.get_mut(&slot) {
+                    req.owned_pages.extend(pages);
+                } else {
+                    self.prefix_tree.pages.free_pages(pages);
+                }
+            }
+        }
+        Ok(preempted_any)
+    }
+
+    /// Preempt the newest eligible decoder so its execution pages can be reclaimed via terminal
+    /// checkpoint and readmitted at queue head with its full generated history.
+    pub fn preempt_newest_decoder(&mut self, exclude_slot: Option<usize>) -> bool {
+        let victim_slot = self
+            .resident
+            .values()
+            .filter(|r| {
+                Some(r.handle.slot) != exclude_slot
+                    && !r.cancelled
+                    && !r.needs_terminal_snapshot
+                    && r.remaining_prompt() == 0
+            })
+            .max_by_key(|r| r.handle.generation)
+            .map(|r| r.handle.slot);
+
+        let Some(slot) = victim_slot else {
+            return false;
+        };
+
+        if self.has_program_kind(ProgramKind::Snapshot) {
+            if let Some(r) = self.resident.get_mut(&slot) {
+                r.needs_terminal_snapshot = true;
+                r.preempting = true;
+                r.terminal_since_ns = self.now_ns;
+                self.preemptions_total += 1;
+                return true;
+            }
+            return false;
+        }
+
+        // If the loaded core has no Snapshot program, immediately release and re-enqueue at head.
+        if let Some(r) = self.resident.remove(&slot) {
+            self.release_resident_resources(&r, Fence(self.last_completed_fence));
+            self.free_slots.push_back(slot);
+            self.requeue_preempted(r);
+            self.preemptions_total += 1;
+            return true;
+        }
+        false
+    }
+
+    fn requeue_preempted(&mut self, r: ResidentRequest) {
+        let mut full_prompt = r.prompt_tokens;
+        full_prompt.extend_from_slice(&r.generated_tokens);
+        let remaining_budget = r.max_output_tokens.saturating_sub(r.generated_tokens.len());
+        // Derive deterministic continuation seed from `(seed, generated_count)`.
+        let derived_seed = r
+            .seed
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add(r.generated_tokens.len() as u64);
+        self.waiting.push_front(WaitingRequest {
+            req: SchedulerRequest {
+                id: r.handle.id,
+                prompt_tokens: full_prompt,
+                max_output_tokens: remaining_budget.max(1),
+                seed: derived_seed,
+                constrained: r.constrained,
+                has_host_stops: r.has_host_stops,
+                arrival_ns: self.now_ns,
+            },
+            waiting_ticket: None,
+        });
+    }
+
+    /// Evict unpinned GDSF-clock checkpoints until at least `needed_pages` are free
+    /// (subject to fence retirement).
+    fn ensure_free_pages(&mut self, needed_pages: usize) -> Result<bool, ForgeError> {
+        let fence = Fence(self.last_completed_fence);
+        while self.prefix_tree.pages.free_count() < needed_pages {
+            let Some(_action) = self.prefix_tree.evict_one(fence)? else {
+                break;
+            };
+            self.prefix_tree.advance_completed(fence);
+        }
+        Ok(self.prefix_tree.pages.free_count() >= needed_pages)
+    }
+
+    /// Select the next [`ScheduledPlan`] using useful-work-per-second scoring, projected
+    /// service states across any in-flight frame, and feedback gating.
+    pub fn plan(&self) -> Option<ScheduledPlan> {
+        if self.resident.is_empty() {
+            return None;
+        }
+
+        // Project service states past any in-flight frame so 2-frame decode/speculative planning
+        // reflects expected service and delivery without mutating observed history.
+        let mut proj_now_ns = self.now_ns;
+        let mut views: Vec<RunnableRequestView> = Vec::with_capacity(self.resident.len());
+
+        for (idx, r) in self.resident.values().enumerate() {
+            if r.cancelled {
+                continue;
+            }
+            let mut svc = r.service.clone();
+            let mut rem_output = r.remaining_output();
+            for inflight in &self.inflight {
+                let dt_ms = (inflight.plan.estimated_duration_ns as f64) / 1_000_000.0;
+                proj_now_ns = proj_now_ns.saturating_add(inflight.plan.estimated_duration_ns);
+                if let Some(lane) = inflight
+                    .plan
+                    .lanes
+                    .iter()
+                    .find(|l| l.request_id == r.handle.id)
+                {
+                    svc = svc.projected(
+                        dt_ms,
+                        lane.expected_tokens as f64,
+                        matches!(lane.phase, PlannedPhase::Decode { .. }),
+                        proj_now_ns,
+                        self.policy.adaptation_ms,
+                    );
+                    if let PlannedPhase::Decode { width } = lane.phase {
+                        rem_output = rem_output.saturating_sub(width);
+                    }
+                }
+            }
+
+            views.push(RunnableRequestView {
+                index: idx,
+                request_id: r.handle.id,
+                slot: r.handle.slot,
+                generation: r.handle.generation,
+                needs_init: r.needs_init,
+                needs_restore: r.needs_restore,
+                needs_resume: r.needs_resume,
+                needs_terminal_snapshot: r.needs_terminal_snapshot,
+                terminal_since_ns: r.terminal_since_ns,
+                remaining_prompt_tokens: r.remaining_prompt(),
+                remaining_output_budget: rem_output,
+                constrained: r.constrained,
+                has_host_stops: r.has_host_stops,
+                has_host_pending_tokens: false,
+                service: svc,
+                acceptance: r.acceptance.clone(),
+            });
+        }
+
+        select_plan(
+            &self.catalog,
+            &views,
+            &self.costs,
+            &self.ledgers,
+            &self.policy,
+            proj_now_ns,
+            self.inflight.len(),
+        )
+    }
+
+    /// Commit an immutable [`ScheduledPlan`] at GPU fence `fence` without re-running selection.
+    pub fn commit(&mut self, plan: &ScheduledPlan, fence: u64) -> Result<(), ForgeError> {
+        if plan.requires_empty_window && !self.inflight.is_empty() {
+            return Err(ForgeError::Contract(
+                "cannot commit feedback-dependent plan with in-flight work".to_string(),
+            ));
+        }
+
+        // Validate lane ownership and generations.
+        for lane in &plan.lanes {
+            let res = self.resident.get(&lane.slot).ok_or_else(|| {
+                ForgeError::Contract(format!(
+                    "committed lane slot {} is not resident",
+                    lane.slot
+                ))
+            })?;
+            if res.handle.id != lane.request_id || res.handle.generation != lane.generation {
+                return Err(ForgeError::Contract(format!(
+                    "committed lane generation mismatch on slot {}",
+                    lane.slot
+                )));
+            }
+        }
+
+        for lane in &plan.lanes {
+            if let Some(res) = self.resident.get_mut(&lane.slot) {
+                res.last_submitted_fence = fence;
+            }
+        }
+
+        self.costs.record_attempt(plan.cost_key, self.now_ns);
+        match plan.reason {
+            SelectionReason::TimingRefresh => self.ledgers.timing.start_episode(),
+            SelectionReason::AcceptanceLearning => self.ledgers.acceptance.start_episode(),
+            SelectionReason::Ordinary | SelectionReason::Discovery => {}
+        }
+
+        let participant_handles: Vec<RequestHandle> =
+            self.resident.values().map(|r| r.handle).collect();
+        self.inflight.push_back(CommittedExecution {
+            plan: plan.clone(),
+            fence,
+            participant_handles,
+        });
+        Ok(())
+    }
+
+    /// Process validated GPU completion records for `fence`, updating cost estimates,
+    /// acceptance profiles, exploration ledgers, service history, and returning generated bursts.
+    pub fn complete(
+        &mut self,
+        fence: u64,
+        records: &[CompletionRecord],
+        timing: FrameTiming,
+        now_ns: u64,
+    ) -> Result<Vec<GeneratedBurst>, ForgeError> {
+        self.now_ns = self.now_ns.max(now_ns);
+        let committed = self.inflight.pop_front().ok_or_else(|| {
+            ForgeError::Contract(format!("completion for fence {fence} with empty inflight queue"))
+        })?;
+        if committed.fence != fence {
+            return Err(ForgeError::Contract(format!(
+                "out-of-order completion: got fence {fence}, expected {}",
+                committed.fence
+            )));
+        }
+
+        self.last_completed_fence = self.last_completed_fence.max(fence);
+        self.prefix_tree
+            .advance_completed(Fence(self.last_completed_fence));
+
+        // 1. Update duration estimator and exploration ledgers.
+        let raw_gpu_ns = timing.gpu_duration_ns;
+        let credited_ns = if timing.was_isolated {
+            raw_gpu_ns.max(timing.wall_duration_ns)
+        } else {
+            raw_gpu_ns
+        };
+        if raw_gpu_ns > 0 {
+            self.costs
+                .observe(committed.plan.cost_key, raw_gpu_ns, 0, self.now_ns);
+        }
+        match committed.plan.reason {
+            SelectionReason::Ordinary => {
+                self.ledgers.record_ordinary(credited_ns, raw_gpu_ns.max(1));
+            }
+            SelectionReason::TimingRefresh => {
+                self.ledgers.timing.finish_episode(credited_ns);
+            }
+            SelectionReason::AcceptanceLearning => {
+                self.ledgers.acceptance.finish_episode(raw_gpu_ns.max(1));
+            }
+            SelectionReason::Discovery => {}
+        }
+
+        // 2. Apply lane transitions & collect committed token deltas per request.
+        let mut committed_tokens_by_id: HashMap<u64, f64> = HashMap::new();
+        let mut bursts = Vec::new();
+        let mut slots_to_retire: Vec<(usize, bool)> = Vec::new();
+
+        let has_snapshot_prog = self.has_program_kind(ProgramKind::Snapshot);
+        for (lane_idx, lane) in committed.plan.lanes.iter().enumerate() {
+            let Some(res) = self.resident.get_mut(&lane.slot) else {
+                continue;
+            };
+            if res.handle.generation != lane.generation {
+                continue;
+            }
+            let rec = records
+                .iter()
+                .find(|r| r.lane == lane_idx && r.status != CompletionStatus::Inactive)
+                .or_else(|| records.get(lane_idx));
+
+            match lane.phase {
+                PlannedPhase::Init => {
+                    res.needs_init = false;
+                }
+                PlannedPhase::Restore => {
+                    res.needs_restore = false;
+                }
+                PlannedPhase::Snapshot => {
+                    let was_preempt = res.preempting;
+                    res.needs_terminal_snapshot = false;
+                    slots_to_retire.push((lane.slot, was_preempt));
+                }
+                PlannedPhase::Prefill { tokens, terminal } => {
+                    res.consumed_tokens = (res.consumed_tokens + tokens).min(res.prompt_tokens.len());
+                    let mut emitted = Vec::new();
+                    let mut finished = false;
+                    let mut finish_reason = None;
+                    if terminal {
+                        if let Some(r) = rec {
+                            if r.status != CompletionStatus::Inactive && !r.tokens.is_empty() {
+                                emitted = r.tokens.clone();
+                                res.generated_tokens.extend_from_slice(&emitted);
+                            }
+                            match r.status {
+                                CompletionStatus::StoppedEos => {
+                                    finished = true;
+                                    finish_reason = Some(FinishReason::Stop);
+                                }
+                                CompletionStatus::StoppedLength => {
+                                    finished = true;
+                                    finish_reason = Some(FinishReason::Length);
+                                }
+                                _ => {}
+                            }
+                        }
+                        if res.generated_tokens.len() >= res.max_output_tokens {
+                            finished = true;
+                            finish_reason.get_or_insert(FinishReason::Length);
+                        }
+                    }
+                    committed_tokens_by_id
+                        .insert(res.handle.id, (tokens + emitted.len()) as f64);
+
+                    if !emitted.is_empty() || finished {
+                        bursts.push(GeneratedBurst {
+                            handle: res.handle,
+                            fence,
+                            tokens: emitted,
+                            finished,
+                            finish_reason,
+                            prompt_tokens_consumed: res.consumed_tokens,
+                            total_generated: res.generated_tokens.len(),
+                        });
+                    }
+                    if finished {
+                        if has_snapshot_prog {
+                            res.needs_terminal_snapshot = true;
+                            res.terminal_since_ns = self.now_ns;
+                        } else {
+                            slots_to_retire.push((lane.slot, false));
+                        }
+                    }
+                }
+                PlannedPhase::Decode { .. } | PlannedPhase::Resume => {
+                    res.needs_resume = false;
+                    let mut emitted = Vec::new();
+                    let mut finished = false;
+                    let mut finish_reason = None;
+
+                    if let Some(r) = rec {
+                        if r.status != CompletionStatus::Inactive {
+                            emitted = r.tokens.clone();
+                            // Cap emitted tokens to remaining output budget.
+                            let rem = res.remaining_output();
+                            if emitted.len() > rem {
+                                emitted.truncate(rem);
+                            }
+                            res.generated_tokens.extend_from_slice(&emitted);
+
+                            if r.offered_drafts > 0 {
+                                res.acceptance.age(emitted.len() as u64);
+                                res.acceptance.observe_binary(
+                                    r.offered_drafts as usize,
+                                    r.accepted_drafts as usize,
+                                    matches!(
+                                        r.status,
+                                        CompletionStatus::StoppedEos
+                                            | CompletionStatus::StoppedLength
+                                    ),
+                                    &mut self.population_prior,
+                                );
+                            }
+                            match r.status {
+                                CompletionStatus::StoppedEos => {
+                                    finished = true;
+                                    finish_reason = Some(FinishReason::Stop);
+                                }
+                                CompletionStatus::StoppedLength => {
+                                    finished = true;
+                                    finish_reason = Some(FinishReason::Length);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    if res.generated_tokens.len() >= res.max_output_tokens {
+                        finished = true;
+                        finish_reason.get_or_insert(FinishReason::Length);
+                    }
+                    committed_tokens_by_id.insert(res.handle.id, emitted.len() as f64);
+                    bursts.push(GeneratedBurst {
+                        handle: res.handle,
+                        fence,
+                        tokens: emitted,
+                        finished,
+                        finish_reason,
+                        prompt_tokens_consumed: res.consumed_tokens,
+                        total_generated: res.generated_tokens.len(),
+                    });
+                    if finished {
+                        if has_snapshot_prog {
+                            res.needs_terminal_snapshot = true;
+                            res.terminal_since_ns = self.now_ns;
+                        } else {
+                            slots_to_retire.push((lane.slot, false));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Update service history across all participants of this interval.
+        let interval_ms = (credited_ns.max(1) as f64) / 1_000_000.0;
+        for h in committed.participant_handles {
+            if let Some(res) = self.resident.get_mut(&h.slot) {
+                if res.handle.generation == h.generation && !res.cancelled {
+                    let toks = committed_tokens_by_id
+                        .get(&h.id)
+                        .copied()
+                        .unwrap_or(0.0);
+                    let is_decoding = res.remaining_prompt() == 0;
+                    res.service.record_interval(
+                        fence,
+                        interval_ms,
+                        toks,
+                        is_decoding,
+                        self.policy.adaptation_ms,
+                    );
+                }
+            }
+        }
+
+        // 4. Retire finished/preempted slots behind `fence`.
+        for (slot, requeue) in slots_to_retire {
+            if let Some(r) = self.resident.remove(&slot) {
+                self.release_resident_resources(&r, Fence(fence));
+                self.free_slots.push_back(slot);
+                if requeue && !r.cancelled {
+                    self.requeue_preempted(r);
+                }
+            }
+        }
+
+        // 5. Also release any cancelled requests whose last submitted fence has now completed.
+        let cancelled_ready: Vec<usize> = self
+            .resident
+            .iter()
+            .filter(|(_, r)| r.cancelled && r.last_submitted_fence <= fence)
+            .map(|(&s, _)| s)
+            .collect();
+        for slot in cancelled_ready {
+            if let Some(r) = self.resident.remove(&slot) {
+                self.release_resident_resources(&r, Fence(fence));
+                self.free_slots.push_back(slot);
+            }
+        }
+
+        Ok(bursts)
+    }
+
+    /// Report visible output publication for `(handle, fence)` to correct the delivery rate
+    /// and reset host output age (`scheduling-runtime-design.md`).
+    pub fn published_output(&mut self, handle: RequestHandle, fence: u64, now_ns: u64) {
+        if let Some(res) = self.resident.get_mut(&handle.slot) {
+            if res.handle == handle {
+                res.service
+                    .published_output(fence, now_ns, self.policy.adaptation_ms);
+            }
+        }
+    }
+
+    /// Cancel a queued, restoring, or active resident request cleanly.
+    ///
+    /// Waiter-safe: cancelling a waiter on a coalesced `RestoreTicket` detaches it without
+    /// aborting the transfer or disturbing peer waiters!
+    pub fn cancel_request(&mut self, request_id: u64) -> bool {
+        // 1. Check waiting queue.
+        if let Some(pos) = self.waiting.iter().position(|w| w.req.id == request_id) {
+            let item = self.waiting.remove(pos).unwrap();
+            if item.waiting_ticket.is_some() {
+                let _ = self.restore_tickets.cancel_waiter(TemperRequestId(request_id));
+            }
+            return true;
+        }
+        // 2. Check resident requests.
+        let slot_opt = self
+            .resident
+            .values()
+            .find(|r| r.handle.id == request_id)
+            .map(|r| r.handle.slot);
+        if let Some(slot) = slot_opt {
+            let can_release_now = self
+                .resident
+                .get(&slot)
+                .map(|r| r.last_submitted_fence <= self.last_completed_fence)
+                .unwrap_or(false);
+            if can_release_now {
+                if let Some(r) = self.resident.remove(&slot) {
+                    self.release_resident_resources(&r, Fence(self.last_completed_fence));
+                    self.free_slots.push_back(slot);
+                }
+            } else if let Some(r) = self.resident.get_mut(&slot) {
+                r.cancelled = true;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Offer an immutable GPU prefix checkpoint to `temper`'s NVMe `HostStore` (background spill).
+    pub fn offer_checkpoint_to_host(
+        &mut self,
+        tokens: &[u32],
+        full_pages: Vec<Vec<u8>>,
+        row: Vec<u8>,
+    ) -> Result<bool, ForgeError> {
+        let Some(store) = self.host_store.as_mut() else {
+            return Ok(false);
+        };
+        let hist = PrefixHistory::new(self.offload_identity, tokens);
+        let consumed = (tokens.len() / self.page_tokens) * self.page_tokens;
+        if consumed == 0 {
+            return Ok(false);
+        }
+        let Some(key) = hist.key_at(consumed as u64) else {
+            return Ok(false);
+        };
+        let Some(bucket_digest) = hist.bucket_digest_at(consumed as u64) else {
+            return Ok(false);
+        };
+        let outcome = store.store(StoreOffer {
+            key,
+            offered_ancestors: Vec::new(),
+            bucket_digest,
+            full_pages,
+            row,
+        })?;
+        Ok(matches!(outcome, superalloy_temper::StoreOutcome::Queued))
+    }
+
+    /// Drain `temper` disk writes cleanly during shutdown (Gate G7).
+    pub fn drain_temper(&mut self, timeout: Duration) -> Result<(), ForgeError> {
+        if let Some(store) = self.host_store.as_mut() {
+            store.close_with_drain(timeout)?;
+        }
+        Ok(())
+    }
+
+    /// Read prompt + generated tokens for an active resident slot.
+    pub fn resident_tokens(&self, slot: usize) -> Option<(&[u32], &[u32])> {
+        self.resident
+            .get(&slot)
+            .map(|r| (r.prompt_tokens.as_slice(), r.generated_tokens.as_slice()))
+    }
+
+    /// Read the active handle on `slot`.
+    pub fn resident_handle(&self, slot: usize) -> Option<RequestHandle> {
+        self.resident.get(&slot).map(|r| r.handle)
+    }
+
+    fn release_resident_resources(&mut self, r: &ResidentRequest, fence: Fence) {
+        if let Some(cid) = r.pinned_checkpoint {
+            let _ = self.prefix_tree.unpin(cid);
+        }
+        if !r.owned_pages.is_empty() {
+            self.prefix_tree
+                .enqueue_retired(superalloy_temper::RetiredResources {
+                    pages: r.owned_pages.clone(),
+                    snapshot: None,
+                    retire_after: fence,
+                });
+        }
+    }
+
+    #[inline]
+    fn pages_for_tokens(&self, tokens: usize) -> usize {
+        if tokens == 0 {
+            0
+        } else {
+            tokens.div_ceil(self.page_tokens)
+        }
+    }
+}
+
+impl ResidentRequest {
+    #[inline]
+    fn remaining_prompt(&self) -> usize {
+        self.prompt_tokens.len().saturating_sub(self.consumed_tokens)
+    }
+
+    #[inline]
+    fn remaining_output(&self) -> usize {
+        self.max_output_tokens
+            .saturating_sub(self.generated_tokens.len())
+    }
+}
