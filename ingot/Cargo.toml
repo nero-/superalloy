@@ -1,0 +1,21 @@
+[package]
+name = "superalloy-ingot"
+version = "0.1.0"
+edition = "2024"
+description = "Signed 16 KiB-aligned safetensors runtime core format, Protobuf PreparedContract validator, Ed25519 ProtectedCore trust & .verified cache for superalloy"
+
+[lib]
+name = "superalloy_ingot"
+path = "src/lib.rs"
+
+[dependencies]
+blake2 = "0.10"
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+hex = "0.4"
+prost = "0.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+superalloy-flux = { path = "../flux" }
+thiserror = "2"
+zstd = "0.13"

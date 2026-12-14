@@ -1,0 +1,370 @@
+syntax = "proto3";
+package superalloy.runtime;
+
+// Canonical runtime contract schema for superalloy ingot cores.
+// Three independent version domains:
+//   - execution_abi: descriptive metadata, never a loading gate.
+//   - model_contract: structural contract version (1..=3 accepted).
+//   - payload_format: container payload version (2 accepted).
+
+message VocabContract {
+  uint64 vocabulary = 1;
+  uint64 input_vocabulary = 2;
+  repeated uint32 eos_token_ids = 3;
+  repeated uint32 rejected_tokens = 4;
+}
+
+message SamplingFloatRange {
+  optional float min = 1;
+  optional float max = 2;
+}
+
+message SamplingIntRange {
+  optional int32 min = 1;
+  optional int32 max = 2;
+}
+
+message SamplingRanges {
+  SamplingFloatRange temperature = 1;
+  SamplingIntRange top_k = 2;
+  SamplingFloatRange top_p = 3;
+  SamplingFloatRange min_p = 4;
+  SamplingFloatRange repetition_penalty = 5;
+  SamplingFloatRange presence_penalty = 6;
+  SamplingFloatRange frequency_penalty = 7;
+}
+
+message DefaultSamplingParameters {
+  optional uint64 seed = 1;
+  float temperature = 2;
+  int32 top_k = 3;
+  float top_p = 4;
+  float min_p = 5;
+  float repetition_penalty = 6;
+  float presence_penalty = 7;
+  float frequency_penalty = 8;
+  SamplingRanges ranges = 9;
+}
+
+// Mandatory non-null submessage in ModelContract.
+// Text-only cores encode explicit all-zeros with empty patch_capacities.
+message VisionCapacity {
+  uint64 feature_slots = 1;
+  uint64 features_per_request = 2;
+  uint64 max_images = 3;
+  uint64 patches_per_feature = 4;
+  repeated uint64 patch_capacities = 5;
+}
+
+enum ToolParserKind {
+  TOOL_PARSER_UNSPECIFIED = 0;
+  TOOL_PARSER_XML_FUNCTION_CALL = 1;
+  TOOL_PARSER_ARGUMENT_TAGS = 2;
+  TOOL_PARSER_DSML = 3;
+  TOOL_PARSER_XTML = 4;
+  TOOL_PARSER_MINIMAX_XML = 5;
+  TOOL_PARSER_CALL_BLOCK = 6;
+  TOOL_PARSER_ATEM = 7;
+  TOOL_PARSER_TML_JSON = 8;
+}
+
+enum ReasoningParserKind {
+  REASONING_PARSER_UNSPECIFIED = 0;
+  REASONING_PARSER_THINK_TAGS = 1;
+  REASONING_PARSER_XTML_THINK = 2;
+  REASONING_PARSER_MM_THINK = 3;
+  REASONING_PARSER_CHANNEL_THOUGHT = 4;
+  REASONING_PARSER_RECIPIENT_HEADERS = 5;
+  REASONING_PARSER_CONTENT_HEADERS = 6;
+}
+
+enum ImagePreprocessorKind {
+  IMAGE_PREPROCESSOR_UNSPECIFIED = 0;
+  IMAGE_PREPROCESSOR_STANDARD_RGB_RESIZE = 1;
+  IMAGE_PREPROCESSOR_DYNAMIC_PATCH_GRID = 2;
+  IMAGE_PREPROCESSOR_ROW_MAJOR_GRID = 3;
+  IMAGE_PREPROCESSOR_PATCH_MERGE = 4;
+  IMAGE_PREPROCESSOR_PADDED_GRID = 5;
+}
+
+enum ImageLayoutKind {
+  IMAGE_LAYOUT_UNSPECIFIED = 0;
+  IMAGE_LAYOUT_PATCH_FLAT_NHWC = 1;
+  IMAGE_LAYOUT_MERGED_SPATIAL_2X2 = 2;
+  IMAGE_LAYOUT_BRACKETED_TOKENS = 3;
+  IMAGE_LAYOUT_CLASS_TOKEN = 4;
+}
+
+message ToolParser {
+  ToolParserKind kind = 1;
+  uint32 wrapping_newlines = 2;
+  string tag_separator = 3;
+}
+
+message ReasoningParser {
+  ReasoningParserKind kind = 1;
+  string open = 2;
+  string close = 3;
+  uint32 wrapping_newlines = 4;
+  repeated string terminal_markers = 5;
+}
+
+message FrontendContract {
+  ToolParser tools = 1;
+  ReasoningParser reasoning = 2;
+  optional ImagePreprocessorKind image_preprocessor = 3;
+  optional ImageLayoutKind image_layout = 4;
+  uint32 position_dimensions = 5;
+  string assistant_marker = 6;
+  repeated string message_end_markers = 7;
+}
+
+enum ProgramKind {
+  PROGRAM_KIND_UNSPECIFIED = 0;
+  PROGRAM_KIND_INIT = 1;
+  PROGRAM_KIND_RESTORE = 2;
+  PROGRAM_KIND_SNAPSHOT = 3;
+  PROGRAM_KIND_PREFILL = 4;
+  PROGRAM_KIND_TERMINAL_PREFILL = 5;
+  PROGRAM_KIND_SCORED_PREFILL = 6;
+  PROGRAM_KIND_DECODE = 7;
+  PROGRAM_KIND_SPECULATIVE = 8;
+  PROGRAM_KIND_MIXED = 9;
+  PROGRAM_KIND_RESUME = 10;
+  PROGRAM_KIND_VISION = 11;
+  PROGRAM_KIND_STARTUP_TUNING = 12;
+  reserved 13, 14, 15;
+  reserved "PROPOSAL", "VERIFICATION", "PACKED_SPECULATIVE";
+}
+
+enum StorageClass {
+  STORAGE_CLASS_UNSPECIFIED = 0;
+  STORAGE_CLASS_PERSISTENT_WEIGHTS = 1;
+  STORAGE_CLASS_RETAINED_STORAGE = 2;
+  STORAGE_CLASS_SCRATCH_ARENA = 3;
+  STORAGE_CLASS_TRANSIENT = 4;
+}
+
+enum DynamicCapacityGroup {
+  DYNAMIC_CAPACITY_GROUP_UNSPECIFIED = 0;
+  DYNAMIC_CAPACITY_STATE_ROWS = 1;
+  DYNAMIC_CAPACITY_KV_PAGES = 2;
+}
+
+message DynamicSizing {
+  DynamicCapacityGroup group = 1;
+  uint64 unit_bytes = 2;
+  uint64 maximum = 3;
+}
+
+enum RelocationKind {
+  RELOCATION_KIND_UNSPECIFIED = 0;
+  RELOCATION_KIND_GPU_ADDRESS_64 = 1;
+  RELOCATION_KIND_TENSOR_RESOURCE_ID_64 = 2;
+}
+
+message TypedRelocation {
+  uint64 offset = 1;
+  uint32 target_allocation_id = 2;
+  uint64 target_offset = 3;
+  RelocationKind kind = 4;
+}
+
+enum TensorDType {
+  TENSOR_DTYPE_UNSPECIFIED = 0;
+  TENSOR_DTYPE_BF16 = 1;
+  TENSOR_DTYPE_FP16 = 2;
+  TENSOR_DTYPE_FP32 = 3;
+  TENSOR_DTYPE_FP8_E4M3 = 4;
+  TENSOR_DTYPE_FP4_E2M1 = 5;
+  TENSOR_DTYPE_INT8 = 6;
+  TENSOR_DTYPE_INT4 = 7;
+  TENSOR_DTYPE_INT2 = 8;
+  TENSOR_DTYPE_UE8M0 = 9;
+  TENSOR_DTYPE_INT32 = 10;
+  TENSOR_DTYPE_INT64 = 11;
+  TENSOR_DTYPE_UINT32 = 12;
+}
+
+message ScalePlaneDescriptor {
+  uint32 scale_allocation_id = 1;
+  uint64 scale_byte_offset = 2;
+  uint64 scale_row_stride_bytes = 3;
+  uint32 block_size = 4;
+}
+
+message TensorDescriptor {
+  uint32 id = 1;
+  string name = 2;
+  TensorDType dtype = 3;
+  uint32 rank = 4;
+  repeated uint64 dimensions = 5;
+  repeated uint64 strides = 6;
+  uint32 data_allocation_id = 7;
+  uint64 data_byte_offset = 8;
+  ScalePlaneDescriptor scale_plane = 9;
+}
+
+message ArgBinding {
+  uint32 slot = 1;
+  oneof target {
+    AllocationOffset buffer_offset = 2;
+    uint32 tensor_desc_id = 3;
+  }
+}
+
+message AllocationOffset {
+  uint32 allocation_id = 1;
+  uint64 byte_offset = 2;
+}
+
+message PagePlane {
+  string name = 1;
+  uint64 unit_bytes = 2;
+}
+
+message CacheGeometry {
+  uint64 page_tokens = 1;
+  repeated PagePlane planes = 2;
+  string row_plane_name = 3;
+  uint64 row_bytes = 4;
+}
+
+message StateRegion {
+  string name = 1;
+  uint64 offset_bytes = 2;
+  uint64 size_bytes = 3;
+}
+
+message ContinuationLayout {
+  uint64 row_bytes = 1;
+  repeated StateRegion regions = 2;
+  uint64 state_rows_per_request = 3;
+}
+
+enum ValueSource {
+  VALUE_SOURCE_UNSPECIFIED = 0;
+  VALUE_SOURCE_CONSTANT = 1;
+  VALUE_SOURCE_REQUEST_SLOT = 2;
+  VALUE_SOURCE_REQUEST_GENERATION = 3;
+  VALUE_SOURCE_LIVE_ROWS = 4;
+  VALUE_SOURCE_QUERY_LENGTH = 5;
+  VALUE_SOURCE_SAMPLE_ENABLED = 6;
+  VALUE_SOURCE_PROMPT_TOKEN = 7;
+  VALUE_SOURCE_PENDING_TOKEN = 8;
+  VALUE_SOURCE_PROMPT_POSITION = 9;
+  VALUE_SOURCE_PAGE_TABLE = 10;
+  VALUE_SOURCE_LIVE_STATE_ROWS = 11;
+  VALUE_SOURCE_PREFIX_STATE_ROW = 12;
+  VALUE_SOURCE_SNAPSHOT_STATE_ROW = 13;
+  VALUE_SOURCE_CONSUMED_TOKENS = 14;
+  VALUE_SOURCE_PREFILL_ROW = 15;
+  VALUE_SOURCE_SAMPLING_SEED = 16;
+  VALUE_SOURCE_SAMPLING_PARAMETERS = 17;
+  VALUE_SOURCE_GRAMMAR_MASK = 18;
+  VALUE_SOURCE_SPECULATIVE_PREFIX_LIMIT = 19;
+  VALUE_SOURCE_IMAGE_TENSOR = 20;
+  VALUE_SOURCE_FRAME_INDEX = 21;
+  VALUE_SOURCE_SUBMISSION_SEQUENCE = 22;
+}
+
+enum InputIndexing {
+  INPUT_INDEXING_UNSPECIFIED = 0;
+  INPUT_INDEXING_SCALAR = 1;
+  INPUT_INDEXING_SUBMISSION_ROW = 2;
+  INPUT_INDEXING_REQUEST_ROW = 3;
+  INPUT_INDEXING_PACKED_TOKEN = 4;
+  INPUT_INDEXING_ACTIVE_ROW = 5;
+}
+
+message ValueBinding {
+  uint32 allocation_id = 1;
+  uint64 byte_offset = 2;
+  ValueSource source = 3;
+  InputIndexing indexing = 4;
+  sint64 value_offset = 5;
+  sint64 padding = 6;
+}
+
+enum StateAccessKind {
+  STATE_ACCESS_UNSPECIFIED = 0;
+  STATE_ACCESS_READ = 1;
+  STATE_ACCESS_WRITE = 2;
+  STATE_ACCESS_READ_WRITE = 3;
+}
+
+message StateAccess {
+  uint32 allocation_id = 1;
+  uint64 offset_bytes = 2;
+  uint64 stride_bytes = 3;
+  uint64 nbytes = 4;
+  StateAccessKind access = 5;
+}
+
+message CompletionCursor {
+  uint32 allocation_id = 1;
+  uint64 offset_bytes = 2;
+  uint64 lag_tokens = 3;
+}
+
+message TunedBinding {
+  uint32 allocation_id = 1;
+  string tuning_program = 2;
+}
+
+message GraphContract {
+  string name = 1;
+  ProgramKind kind = 2;
+  uint64 batch_capacity = 3;
+  uint64 token_capacity = 4;
+  uint64 prefill_capacity = 5;
+  optional uint32 draft_tokens = 6;
+  optional uint32 verify_tokens = 7;
+  uint64 packed_token_capacity = 8;
+  uint64 state_rows_per_request = 9;
+  repeated ValueBinding inputs = 10;
+  repeated StateAccess state = 11;
+  CompletionCursor draft_cursor = 12;
+  repeated uint32 embedding_tables = 13;
+  repeated TunedBinding tuned_bindings = 14;
+  repeated ArgBinding arg_bindings = 15;
+}
+
+message StartupTuningProgram {
+  string name = 1;
+  repeated uint32 output_allocations = 2;
+  uint32 status_allocation_id = 3;
+  uint64 status_offset = 4;
+}
+
+message EmbeddingTableDesc {
+  uint32 id = 1;
+  string name = 2;
+  uint64 rows = 3;
+  uint32 embedding_width = 4;
+  uint32 scale_block = 5;
+}
+
+message ServingContract {
+  string model_id = 1;
+  string identity = 2;
+  uint32 execution_abi = 3;
+  uint32 model_contract_version = 4;
+  uint32 payload_format_version = 5;
+  VocabContract vocab = 6;
+  DefaultSamplingParameters sampling_defaults = 7;
+  VisionCapacity vision = 8;
+  FrontendContract frontend = 9;
+  CacheGeometry cache_geometry = 10;
+  ContinuationLayout continuation = 11;
+  uint64 max_active = 12;
+  uint64 max_sequence_tokens = 13;
+  uint64 prefill_chunk_size = 14;
+  uint64 page_tokens = 15;
+  uint32 completion_token_capacity = 16;
+  optional uint64 reserve_bytes = 17;
+  repeated EmbeddingTableDesc embedding_tables = 18;
+  repeated GraphContract graphs = 19;
+  repeated StartupTuningProgram startup_tuning = 20;
+  repeated TensorDescriptor tensors = 21;
+}

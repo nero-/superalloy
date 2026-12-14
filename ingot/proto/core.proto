@@ -1,0 +1,152 @@
+syntax = "proto3";
+package superalloy.core;
+
+import "runtime_core.proto";
+
+// Payload-based ingot core schema: signed content identities and execution metadata,
+// unsigned physical container placement (`LocationSet`).
+
+message PayloadDescriptor {
+  bytes id = 1;       // 32-byte SHA-256 over exact stored payload bytes.
+  uint64 nbytes = 2;
+}
+
+enum PayloadRole {
+  PAYLOAD_ROLE_UNSPECIFIED = 0;
+  PAYLOAD_ROLE_WEIGHTS = 1;
+  PAYLOAD_ROLE_TUNED_WEIGHTS = 2;
+  PAYLOAD_ROLE_INITIAL_STATE = 3;
+  PAYLOAD_ROLE_MTL4_ARCHIVE = 4;
+  PAYLOAD_ROLE_PROGRAMS = 5;
+  PAYLOAD_ROLE_FRONTEND = 6;
+}
+
+message PayloadSlice {
+  bytes payload_id = 1;
+  uint64 offset = 2;
+  uint64 nbytes = 3;
+}
+
+message PayloadUse {
+  PayloadSlice slice = 1;
+  PayloadRole role = 2;
+}
+
+message PayloadLocation {
+  bytes payload_id = 1;
+  string file = 2;    // Empty selects the primary safetensors container.
+  string tensor = 3;
+}
+
+message LocationSet {
+  uint32 version = 1;
+  repeated PayloadLocation locations = 2;
+  repeated string available_deployments = 3;
+}
+
+message PublisherMetadata {
+  string namespace = 1;
+  string official_source = 2;
+  bool development = 3;
+  string license_name = 4;
+  string license_link = 5;
+  uint32 ranks = 6;
+}
+
+message FrontendAsset {
+  string name = 1;
+  PayloadUse payload = 2;
+  bytes sha256 = 3;
+}
+
+message DeploymentCommitment {
+  string deployment_id = 1;
+  bytes body_digest = 2; // SHA-256 over exact serialized DeploymentBody bytes.
+}
+
+message RankCommitment {
+  uint32 rank = 1;
+  bytes body_digest = 2; // SHA-256 over exact serialized RankBody bytes.
+}
+
+message Allocation {
+  uint32 id = 1;
+  string name = 2;
+  superalloy.runtime.StorageClass storage_class = 3;
+  uint64 nbytes = 4;
+  uint64 alignment = 5;
+  optional superalloy.runtime.DynamicSizing sizing = 6;
+  repeated superalloy.runtime.TypedRelocation relocations = 7;
+}
+
+message Initializer {
+  uint32 allocation_id = 1;
+  uint64 destination_offset = 2;
+  PayloadUse source = 3;
+}
+
+enum ExecutableKind {
+  EXECUTABLE_KIND_UNSPECIFIED = 0;
+  EXECUTABLE_KIND_MTL4_ARCHIVE = 1;
+  EXECUTABLE_KIND_PROGRAM = 2;
+}
+
+message ExecutableResource {
+  uint64 resource_id = 1;
+  ExecutableKind kind = 2;
+  PayloadSlice stored = 3;
+  uint64 decoded_nbytes = 4;
+  uint32 chunk_nbytes = 5;
+  repeated bytes chunk_sha256 = 6; // SHA-256 of each 4 MiB compressed chunk.
+}
+
+message CoreBody {
+  uint32 format_version = 1;
+  bytes core_id = 2; // 32 bytes.
+  string model_identity = 3;
+  string hardware_identity = 4;
+  PublisherMetadata publisher = 5;
+  repeated PayloadDescriptor payloads = 6;
+  repeated FrontendAsset assets = 7;
+  repeated DeploymentCommitment deployments = 8;
+}
+
+message DeploymentBody {
+  string deployment_id = 1;
+  uint32 tensor_parallel = 2;
+  superalloy.runtime.ServingContract contract = 3;
+  repeated PayloadDescriptor payloads = 4;
+  repeated RankCommitment ranks = 5;
+}
+
+message RankBody {
+  uint32 rank = 1;
+  string deployment_id = 2;
+  repeated Allocation allocations = 3;
+  repeated Initializer initializers = 4;
+  repeated PayloadDescriptor payloads = 5;
+  repeated ExecutableResource resources = 6;
+}
+
+message ProtectedCore {
+  uint32 version = 1;      // payload format version = 2
+  bytes core_id = 2;       // 32 bytes
+  bytes signer = 3;        // 32-byte SHA-256 of signer Ed25519 public key
+  bytes core_body = 4;
+  bytes core_signature = 5;
+  repeated SignedDeployment deployments = 6;
+  repeated SignedRank ranks = 7;
+}
+
+message SignedDeployment {
+  uint32 index = 1;
+  bytes body = 2;
+  bytes signature = 3;
+}
+
+message SignedRank {
+  uint32 deployment = 1;
+  uint32 rank = 2;
+  bytes body = 3;
+  bytes signature = 4;
+}

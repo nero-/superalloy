@@ -1,0 +1,21 @@
+[package]
+name = "superalloy-temper-mgr"
+version = "0.1.0"
+edition = "2024"
+description = "Cross-process Unix-domain-socket record broker (`temper` binary) and client protocol for sharing committed superalloy-temper NVMe prefix cache records (zero Metal dependency)"
+
+[lib]
+name = "superalloy_temper_mgr"
+path = "src/lib.rs"
+
+[[bin]]
+name = "temper"
+path = "src/main.rs"
+
+[dependencies]
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+superalloy-flux = { path = "../flux" }
+superalloy-temper = { path = "../temper" }
+thiserror = "2"
