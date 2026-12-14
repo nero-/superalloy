@@ -1,0 +1,858 @@
+{
+  "project": "/Users/jg/Code/superalloy/research/superalloy-metal-backend",
+  "generated": "2026-11-09T04:13:43Z",
+  "network": true,
+  "counts": {
+    "VERIFIED": 3,
+    "EXISTENCE_ONLY": 83,
+    "MISMATCH": 0,
+    "FAILED": 0,
+    "SKIPPED": 7
+  },
+  "counts_included": {
+    "VERIFIED": 3,
+    "EXISTENCE_ONLY": 83,
+    "MISMATCH": 0,
+    "FAILED": 0,
+    "SKIPPED": 7
+  },
+  "results": [
+    {
+      "id": "S201",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/ARCHITECTURE.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S202",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/README.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S203",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/README.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S204",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/src/gpu.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S205",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/tools/server.mm",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S206",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/RESULTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S207",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/ARCHITECTURE.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S208",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/RESULTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S209",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/results/micro-2026-10-29-r2.txt",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S210",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/src/weights.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S211",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/src/qwen35.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S212",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/kernels/w4a8.metal",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S213",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/kernels/attn_mpp.metal",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S214",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/kernels/attn_paged.metal",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S215",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/kernels/core.metal",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S216",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/src/qwen35.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S217",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/ARCHITECTURE.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S218",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/RESULTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S219",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/ARCHITECTURE.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S220",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/src/scheduler.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S221",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/EXPERIMENTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S222",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/RESULTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S223",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/MACHINES.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S225",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/ARCHITECTURE.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S226",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/src/scheduler.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S227",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/src/spill.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S228",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/CONTEXTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S229",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/RESULTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S230",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/MACHINES.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S231",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/src/dflash.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S232",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/kernels/spec.metal",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S233",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/src/scheduler.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S234",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/ARCHITECTURE.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S235",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/RESULTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S236",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/EXPERIMENTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S237",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/ARCHITECTURE.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S238",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/MACHINES.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S239",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/src/ane.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S240",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/kernels/ane.metal",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S241",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/RESULTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S243",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/RESULTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S244",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/EXPERIMENTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S245",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/MACHINES.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S246",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/bench/studio/speed.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S247",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/bench/studio/conc.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S248",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/results/micro-2026-10-29-r2.txt",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S249",
+      "included": true,
+      "resolver": "url",
+      "url": "https://www.nvidia.com/content/dam/en-zz/Solutions/dgx-spark/nvidia-gb10-superchip-whitepaper.pdf",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S250",
+      "included": true,
+      "resolver": "url",
+      "url": "https://developer.nvidia.com/blog/how-nvidia-dgx-sparks-performance-enables-intensive-ai-tasks/",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S251",
+      "included": true,
+      "resolver": "url",
+      "url": "https://gpuwerk.com/docs/benchmarks/",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S252",
+      "included": true,
+      "resolver": "url",
+      "url": "https://www.mindstudio.ai/blog/m5-ultra-vs-dual-dgx-spark",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S253",
+      "included": true,
+      "resolver": "url",
+      "url": "https://presenc.ai/research/mac-studio-m5-ultra-local-llm-benchmarks-2026",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S255",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/core-design.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S256",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/model-preparation.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S257",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/mtp-design.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S258",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/execution/transport.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S259",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/components/collectives.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S260",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/scheduling-theory.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S261",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/ARCHITECTURE.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S262",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/MACHINES.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S263",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/RESULTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S264",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/results/micro-2026-10-29-r2.txt",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S265",
+      "included": true,
+      "resolver": "url",
+      "url": "https://developer.apple.com/download/files/Metal-Performance-Primitives-Programming-Guide.pdf",
+      "http_status": 403,
+      "verdict": "SKIPPED",
+      "detail": "blocked (HTTP 403) \u2014 record access_failed, not absent"
+    },
+    {
+      "id": "S266",
+      "included": true,
+      "resolver": "url",
+      "url": "https://developer.nvidia.com/blog/how-nvidia-dgx-sparks-performance-enables-intensive-ai-tasks/",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S267",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/docs/ARCHITECTURE.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S268",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/engine/src/gpu.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S269",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/engine/src/qwen35.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S270",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/engine/tools/server.mm",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S271",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/docs/RESULTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S272",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/docs/EXPERIMENTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S273",
+      "included": true,
+      "resolver": "url",
+      "url": "https://www.apple.com/mac-studio/specs/",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S274",
+      "included": true,
+      "resolver": "url",
+      "url": "https://www.apple.com/newsroom/2026/08/apple-introduces-m6-and-m5-ultra-for-a-big-leap-in-performance-and-ai-compute/",
+      "http_status": 403,
+      "verdict": "SKIPPED",
+      "detail": "blocked (HTTP 403) \u2014 record access_failed, not absent"
+    },
+    {
+      "id": "S275",
+      "included": true,
+      "resolver": "url",
+      "url": "https://www.tomshardware.com/desktops/mini-pcs/apple-mac-studio-m5-ultra-review",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S276",
+      "included": true,
+      "resolver": "url",
+      "url": "https://developer.apple.com/documentation/metal/mtldevice/hasunifiedmemory",
+      "http_status": 403,
+      "verdict": "SKIPPED",
+      "detail": "blocked (HTTP 403) \u2014 record access_failed, not absent"
+    },
+    {
+      "id": "S277",
+      "included": true,
+      "resolver": "url",
+      "url": "https://developer.apple.com/documentation/metal/mtldevice/recommendedmaxworkingsetsize",
+      "http_status": 403,
+      "verdict": "SKIPPED",
+      "detail": "blocked (HTTP 403) \u2014 record access_failed, not absent"
+    },
+    {
+      "id": "S278",
+      "included": true,
+      "resolver": "url",
+      "url": "https://developer.apple.com/documentation/metal/finding-multiple-gpus-on-an-intel-based-mac",
+      "http_status": 403,
+      "verdict": "SKIPPED",
+      "detail": "blocked (HTTP 403) \u2014 record access_failed, not absent"
+    },
+    {
+      "id": "S279",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/results/omlx074-2026-11-04/README.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S280",
+      "included": true,
+      "resolver": "url",
+      "url": "https://machinelearning.apple.com/research/mlx-distributed-inference",
+      "http_status": 200,
+      "verdict": "VERIFIED",
+      "detail": "reachable and title present in page"
+    },
+    {
+      "id": "S281",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ml-explore/mlx/discussions/2990",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S282",
+      "included": true,
+      "resolver": "url",
+      "url": "https://developer.apple.com/documentation/technotes/tn3205-low-latency-communication-with-rdma-over-thunderbolt",
+      "http_status": 403,
+      "verdict": "SKIPPED",
+      "detail": "blocked (HTTP 403) \u2014 record access_failed, not absent"
+    },
+    {
+      "id": "S283",
+      "included": true,
+      "resolver": "url",
+      "url": "https://ml-explore.github.io/mlx/build/html/usage/distributed.html",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S284",
+      "included": true,
+      "resolver": "url",
+      "url": "https://www.jeffgeerling.com/blog/2025/15-tb-vram-on-mac-studio-rdma-over-thunderbolt-5/",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S285",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/third_party/mlx/README",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S286",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/ARCHITECTURE.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S287",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/engine/build.sh",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S288",
+      "included": true,
+      "resolver": "url",
+      "url": "https://machinelearning.apple.com/research/exploring-llms-mlx-m5",
+      "http_status": 403,
+      "verdict": "SKIPPED",
+      "detail": "blocked (HTTP 403) \u2014 record access_failed, not absent"
+    },
+    {
+      "id": "S289",
+      "included": true,
+      "resolver": "url",
+      "url": "https://machinelearning.apple.com/research/mlx-distributed-inference",
+      "http_status": 200,
+      "verdict": "VERIFIED",
+      "detail": "reachable and title present in page"
+    },
+    {
+      "id": "S290",
+      "included": true,
+      "resolver": "url",
+      "url": "https://www.yukon.org/mlxfast?benchmark=qwen38-27b-tf&platform=mlx",
+      "http_status": 200,
+      "verdict": "VERIFIED",
+      "detail": "reachable and title present in page"
+    },
+    {
+      "id": "S291",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/docs/MACHINES.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S292",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/engine/README.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S293",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/engine/src/weights.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S294",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/NVIDIA/hyperflare-inference/blob/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/core-design.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S295",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/engine/tools/server.mm",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S296",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/NVIDIA/hyperflare-inference/blob/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/preparation/quantization.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    }
+  ]
+}

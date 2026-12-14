@@ -1,0 +1,948 @@
+{
+  "project": "/Users/jg/Code/superalloy/research/hyperflare-inference",
+  "generated": "2026-11-09T02:46:29Z",
+  "network": true,
+  "counts": {
+    "VERIFIED": 1,
+    "EXISTENCE_ONLY": 94,
+    "MISMATCH": 0,
+    "FAILED": 0,
+    "SKIPPED": 8
+  },
+  "counts_included": {
+    "VERIFIED": 1,
+    "EXISTENCE_ONLY": 94,
+    "MISMATCH": 0,
+    "FAILED": 0,
+    "SKIPPED": 8
+  },
+  "results": [
+    {
+      "id": "S1",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/README.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S2",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/AGENTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S3",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/core-design.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S4",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/model-contract.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S5",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/model/contract.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S7",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/model-preparation.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S8",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/preparation-development.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S9",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/preparation/aot.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S10",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/preparation/compilation.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S11",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/preparation/capture.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S12",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/preparation/execution.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S13",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/package-format-design.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S14",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/runtime-package-design.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S15",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/package/schema.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S16",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/package/container.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S17",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/runtime_package/protection.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S18",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/runtime_package/mod.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S19",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/model-development.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S20",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/recipes/declaration.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S21",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/recipes/__init__.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S22",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/recipes/qwen38/recipe.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S23",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/recipes/glm53/recipe.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S24",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/model-preparation.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S25",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/cuda.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S26",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/components/native_operator.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S27",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/components/compressed_mla.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S28",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/components/collectives.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S29",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/components/sm103_projection.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S30",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/components/paged_tma.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S31",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/components/block_fp8.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S32",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/components/block_fp8_weights.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S33",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/preparation/quantization.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S34",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/components/weights.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S35",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/reference/qwen38_quant.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S36",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/package-format-design.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S37",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/direct-execution.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S38",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/preparation/capture.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S39",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/preparation/execution.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S40",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/execution/transport.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S41",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/replay.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S42",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/model-contract.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S43",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/server.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S44",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/server/runtime.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S45",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/server/http.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S46",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/server/stops.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S47",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/api.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S48",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/server/metrics.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S49",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/prefix-cache-offload.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S50",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/cache.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S51",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/cache/hash.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S52",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/offload/transfer.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S53",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/selene/src/geometry.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S54",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/selene-manager/PROTOCOL.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S55",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/core-design.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S56",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/prefix-cache-offload.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S57",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/model/contract.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S58",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/engram.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S59",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/recipes/kimi3/pool.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S60",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/recipes/deepseek41/engram.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S61",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/scheduling-theory.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S62",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/scheduling-runtime-design.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S63",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/scheduler/utility.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S64",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/scheduler/policy.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S65",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/scheduler.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S67",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/mtp-design.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S68",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/glm-batched-speculation-defect.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S69",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/components/speculation.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S70",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/components/draft_sampling.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S71",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/scheduler/speculation.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S72",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/components/dspark.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S73",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/same-process-tp.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S74",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/multi-host.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S75",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/execution/threaded.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S76",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/execution/parallel.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S77",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/ignition/components/collectives.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S78",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/package-format-design.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S79",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/orbit.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S80",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/cli-design.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S81",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/signing.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S82",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/flare/src/orbit/grant.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S83",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/flare/src/trust.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S84",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/flare/src/distribution.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S85",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/frontend/mod.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S86",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/frontend/templates.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S87",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/output/tagged.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S88",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/server/stops.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S89",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/src/frontend/images/mod.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S90",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/api.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S91",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/verification.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S92",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/performance-work.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S93",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/docs/core-design.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S94",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/qualify/graph_execution.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S95",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/pyproject.toml",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S96",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/NVIDIA/hyperflare-inference/d2b5c5f3de72265d144afd8c94240e114eb5e40d/helios/Cargo.toml",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S97",
+      "included": true,
+      "resolver": "url",
+      "url": "https://developer.apple.com/wwdc26/guides/metal/",
+      "http_status": 403,
+      "verdict": "SKIPPED",
+      "detail": "blocked (HTTP 403) \u2014 record access_failed, not absent"
+    },
+    {
+      "id": "S98",
+      "included": true,
+      "resolver": "url",
+      "url": "https://developer.apple.com/videos/play/wwdc2026/330/",
+      "http_status": 403,
+      "verdict": "SKIPPED",
+      "detail": "blocked (HTTP 403) \u2014 record access_failed, not absent"
+    },
+    {
+      "id": "S99",
+      "included": true,
+      "resolver": "url",
+      "url": "https://developer.apple.com/videos/play/wwdc2025/262/",
+      "http_status": 403,
+      "verdict": "SKIPPED",
+      "detail": "blocked (HTTP 403) \u2014 record access_failed, not absent"
+    },
+    {
+      "id": "S100",
+      "included": true,
+      "resolver": "url",
+      "url": "https://developer.apple.com/download/files/Metal-Performance-Primitives-Programming-Guide.pdf",
+      "http_status": 403,
+      "verdict": "SKIPPED",
+      "detail": "blocked (HTTP 403) \u2014 record access_failed, not absent"
+    },
+    {
+      "id": "S101",
+      "included": true,
+      "resolver": "url",
+      "url": "https://www.apple.com/macbook-pro/specs/",
+      "http_status": 403,
+      "verdict": "SKIPPED",
+      "detail": "blocked (HTTP 403) \u2014 record access_failed, not absent"
+    },
+    {
+      "id": "S102",
+      "included": true,
+      "resolver": "url",
+      "url": "https://blakecrosley.com/blog/metal-4-essentials",
+      "http_status": 200,
+      "verdict": "VERIFIED",
+      "detail": "reachable and title present in page"
+    },
+    {
+      "id": "S103",
+      "included": true,
+      "resolver": "url",
+      "url": "https://developer.apple.com/core-ai/",
+      "http_status": 403,
+      "verdict": "SKIPPED",
+      "detail": "blocked (HTTP 403) \u2014 record access_failed, not absent"
+    },
+    {
+      "id": "S104",
+      "included": true,
+      "resolver": "url",
+      "url": "https://developer.apple.com/videos/play/wwdc2026/324/",
+      "http_status": 403,
+      "verdict": "SKIPPED",
+      "detail": "blocked (HTTP 403) \u2014 record access_failed, not absent"
+    },
+    {
+      "id": "S105",
+      "included": true,
+      "resolver": "url",
+      "url": "https://developer.apple.com/tutorials/data/documentation/metal/mtldevice/recommendedmaxworkingsetsize.json",
+      "http_status": 403,
+      "verdict": "SKIPPED",
+      "detail": "blocked (HTTP 403) \u2014 record access_failed, not absent"
+    }
+  ]
+}

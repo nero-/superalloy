@@ -1,0 +1,41 @@
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# Rust
+target/
+**/*.rs.bk
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+
+# Metal / Native build artifacts
+*.o
+*.a
+*.dylib
+*.air
+*.metallib
+*.mtlarchive
+*.bin
+
+# Model weights, caches, and runtime cores
+*.safetensors
+*.gguf
+*.ingot
+
+# Third-party research clones and bulky scratch workspaces
+research/_repos/
+research/mac-vs-rtx6000/wiki/
+research/weights-formats-engines/work/
+research/weights-formats-engines/_scratch/

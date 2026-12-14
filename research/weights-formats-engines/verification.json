@@ -1,0 +1,871 @@
+{
+  "project": "/Users/jg/Code/superalloy/research/weights-formats-engines",
+  "generated": "2026-11-11T00:56:18Z",
+  "network": true,
+  "counts": {
+    "VERIFIED": 2,
+    "EXISTENCE_ONLY": 89,
+    "MISMATCH": 0,
+    "FAILED": 0,
+    "SKIPPED": 1
+  },
+  "counts_included": {
+    "VERIFIED": 2,
+    "EXISTENCE_ONLY": 89,
+    "MISMATCH": 0,
+    "FAILED": 0,
+    "SKIPPED": 1
+  },
+  "results": [
+    {
+      "id": "S301",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/huggingface/safetensors/9e6f4d6c7af8c63ac791ab1bfdd58d2de02fbaa4/README.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S302",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/huggingface/safetensors/9e6f4d6c7af8c63ac791ab1bfdd58d2de02fbaa4/safetensors/src/tensor.rs",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S303",
+      "included": true,
+      "resolver": "url",
+      "url": "https://huggingface.co/docs/transformers/main/en/quantization/overview",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S304",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/ml-explore/mlx/fc344c986c4169d99f76b5d95ae6b4a58a359a63/mlx/io/safetensors.cpp",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S305",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/NVIDIA/hyperflare-inference",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S306",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ashhart/TensorFold/blob/fb8fdf3d8501255058a3221452164c56cb9a57ca/docs/quantization.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S307",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/vllm-project/vllm-metal/blob/c8fb906f5783bf9f6dbe2c310cb39f081c387848/vllm_metal/quant/awq_config.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S308",
+      "included": true,
+      "resolver": "url",
+      "url": "https://docs.vllm.ai/en/latest/features/quantization/",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S309",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/NVIDIA/hyperflare-inference/blob/d2b5c5f/ignition/preparation/quantization.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S310",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/NVIDIA/hyperflare-inference/blob/d2b5c5f/ignition/reference/qwen38_quant.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S311",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/NVIDIA/hyperflare-inference/blob/d2b5c5f/docs/tp-checkpoint-layout.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S312",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ml-explore/mlx/blob/fc344c986c4169d99f76b5d95ae6b4a58a359a63/mlx/primitives.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S313",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/ml-explore/mlx/fc344c986c4169d99f76b5d95ae6b4a58a359a63/mlx/backend/metal/kernels/quantized.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S314",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/ml-explore/mlx/fc344c986c4169d99f76b5d95ae6b4a58a359a63/mlx/backend/metal/kernels/quantized_nax.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S315",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/ml-explore/mlx/fc344c986c4169d99f76b5d95ae6b4a58a359a63/mlx/backend/metal/kernels/fp_quantized.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S316",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/ml-explore/mlx/fc344c986c4169d99f76b5d95ae6b4a58a359a63/mlx/ops.cpp",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S317",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/ml-explore/mlx/fc344c986c4169d99f76b5d95ae6b4a58a359a63/mlx/io/gguf_quants.cpp",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S318",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/ml-explore/mlx-lm/main/mlx_lm/convert.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S319",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/vllm-project/vllm-metal/c8fb906f5783bf9f6dbe2c310cb39f081c387848/docs/supported_models.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S320",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/vllm-project/vllm-metal/c8fb906f5783bf9f6dbe2c310cb39f081c387848/docs/gqa-prefill.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S321",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/vllm-project/vllm-metal/c8fb906f5783bf9f6dbe2c310cb39f081c387848/vllm_metal/platform.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S322",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/vllm-project/vllm-metal/c8fb906f5783bf9f6dbe2c310cb39f081c387848/vllm_metal/quant/awq_config.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S323",
+      "included": true,
+      "resolver": "url",
+      "url": "https://vllm.ai/blog/2026-09-22-vllm-metal-v0-28-0",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S325",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/incoai/splash/9124ff2ce1e6d19dab6bb0f2aa94b214b1271ce2/README.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S326",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/incoai/splash/9124ff2ce1e6d19dab6bb0f2aa94b214b1271ce2/docs/performance.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S327",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/incoai/splash/9124ff2ce1e6d19dab6bb0f2aa94b214b1271ce2/docs/internals.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S328",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/incoai/splash/9124ff2ce1e6d19dab6bb0f2aa94b214b1271ce2/docs/models.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S329",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/incoai/splash/9124ff2ce1e6d19dab6bb0f2aa94b214b1271ce2/runtime/metal/abi/QuantFormat.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S330",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/Incept5-AI/inferd/205b90adeb6228f261d604d8f8556ef056bd259a/docs/RESULTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S331",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ashhart/TensorFold/blob/fb8fdf3d8501255058a3221452164c56cb9a57ca/docs/recipes/qwen3.8-27b.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S332",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ashhart/TensorFold/blob/fb8fdf3d8501255058a3221452164c56cb9a57ca/docs/quantization.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S333",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ashhart/TensorFold/blob/fb8fdf3d8501255058a3221452164c56cb9a57ca/zig/kernels/metal/core/affine_mm.metal",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S334",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ashhart/TensorFold/blob/fb8fdf3d8501255058a3221452164c56cb9a57ca/zig/src/core/checkpoint_metal.zig",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S335",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ashhart/TensorFold/blob/fb8fdf3d8501255058a3221452164c56cb9a57ca/zig/kernels/metal/prefill/qmm_nax.metal",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S336",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ashhart/TensorFold/blob/fb8fdf3d8501255058a3221452164c56cb9a57ca/docs/recipes/exl3.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S337",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/jundot/omlx/blob/1de88e785948246b46d3dfe70a353d68609b557d/README.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S338",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/jundot/omlx/blob/1de88e785948246b46d3dfe70a353d68609b557d/docs/oQ_Quantization.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S339",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/jundot/omlx/blob/1de88e785948246b46d3dfe70a353d68609b557d/docs/affine4.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S340",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/jundot/omlx/blob/1de88e785948246b46d3dfe70a353d68609b557d/omlx/scheduler.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S341",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/jundot/omlx/blob/1de88e785948246b46d3dfe70a353d68609b557d/omlx/cache/paged_cache.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S342",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/jundot/omlx/blob/1de88e785948246b46d3dfe70a353d68609b557d/omlx/custom_kernels/quant_matmul/csrc/oq_a8_nax.metal",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S343",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ddalcu/mlx-serve/blob/9191fbdf697df333cac19ec7a93eaa1098ce3ad5/README.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S344",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ddalcu/mlx-serve/blob/9191fbdf697df333cac19ec7a93eaa1098ce3ad5/benchmarks.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S345",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ddalcu/mlx-serve/blob/9191fbdf697df333cac19ec7a93eaa1098ce3ad5/AGENTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S346",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ddalcu/mlx-serve/blob/9191fbdf697df333cac19ec7a93eaa1098ce3ad5/src/mlx/ffi.zig",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S347",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ddalcu/mlx-serve/blob/9191fbdf697df333cac19ec7a93eaa1098ce3ad5/src/sdk/quant/native.zig",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S348",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/docs/RESULTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S349",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ggml-org/llama.cpp/blob/aa75ff3239f9cc675b081697deda9e1b112345c6/ggml/src/ggml-common.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S350",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ggml-org/llama.cpp/blob/aa75ff3239f9cc675b081697deda9e1b112345c6/ggml/src/ggml-metal/ggml-metal-ops.cpp",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S351",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ggml-org/llama.cpp/blob/aa75ff3239f9cc675b081697deda9e1b112345c6/ggml/src/ggml-metal/ggml-metal-device.m",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S352",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ggml-org/llama.cpp/blob/aa75ff3239f9cc675b081697deda9e1b112345c6/ggml/src/ggml-metal/kernels/fa_vec_common.metal",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S353",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ggml-org/llama.cpp/blob/aa75ff3239f9cc675b081697deda9e1b112345c6/tools/server/server-context.cpp",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S354",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ggml-org/llama.cpp/blob/aa75ff3239f9cc675b081697deda9e1b112345c6/benches/mac-m2-ultra/mac-m2-ultra.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S355",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/ml-explore/mlx/fc344c986c4169d99f76b5d95ae6b4a58a359a63/mlx/backend/metal/quantized.cpp",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S356",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/ml-explore/mlx/fc344c986c4169d99f76b5d95ae6b4a58a359a63/mlx/backend/metal/kernels/quantized.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S357",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/ml-explore/mlx/fc344c986c4169d99f76b5d95ae6b4a58a359a63/mlx/backend/metal/kernels/quantized_nax.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S358",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/ml-explore/mlx/fc344c986c4169d99f76b5d95ae6b4a58a359a63/mlx/backend/metal/kernels/fp_quantized.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S359",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/ml-explore/mlx/fc344c986c4169d99f76b5d95ae6b4a58a359a63/mlx/backend/metal/kernels/steel/attn/kernels/steel_attention.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S361",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/docs/RESULTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S362",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/docs/research/mlxfast-1780.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S363",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/vllm-project/vllm-metal/blob/c8fb906f5783bf9f6dbe2c310cb39f081c387848/docs/gqa-prefill.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S364",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/incoai/splash/blob/9124ff2ce1e6d19dab6bb0f2aa94b214b1271ce2/docs/internals.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S365",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ashhart/TensorFold/blob/fb8fdf3d8501255058a3221452164c56cb9a57ca/docs/optimization-ledger.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S367",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/engine/src/scheduler.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S368",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/incoai/splash/blob/9124ff2ce1e6d19dab6bb0f2aa94b214b1271ce2/runtime/engine/Scheduler.cpp",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S369",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ddalcu/mlx-serve/blob/9191fbdf697df333cac19ec7a93eaa1098ce3ad5/src/engines/mlx/batching/verdict.zig",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S370",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ml-explore/mlx/blob/fc344c986c4169d99f76b5d95ae6b4a58a359a63/mlx/fast.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S371",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/vllm-project/vllm-metal/blob/c8fb906f5783bf9f6dbe2c310cb39f081c387848/docs/gqa-decode.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S372",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ashhart/TensorFold/blob/fb8fdf3d8501255058a3221452164c56cb9a57ca/docs/speed-up-mode.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S373",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ggml-org/llama.cpp/blob/aa75ff3239f9cc675b081697deda9e1b112345c6/conversion/base.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S374",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ggml-org/llama.cpp/blob/aa75ff3239f9cc675b081697deda9e1b112345c6/ggml/src/ggml-common.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S375",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ml-explore/mlx/blob/fc344c986c4169d99f76b5d95ae6b4a58a359a63/python/src/ops.cpp",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S376",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/ml-explore/mlx-lm/56230fa02b8ff8330daf26dc95c28480423ed5fe/mlx_lm/utils.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S377",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/vllm-project/vllm-metal/blob/c8fb906f5783bf9f6dbe2c310cb39f081c387848/vllm_metal/gguf/mlx_native.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S378",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ashhart/TensorFold/blob/fb8fdf3d8501255058a3221452164c56cb9a57ca/docs/quantization.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S379",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/docs/EXPERIMENTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S380",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/engine/tools/a8_quality.py",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S381",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/docs/RESULTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S382",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/docs/TESTING.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S383",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ggml-org/llama.cpp/blob/aa75ff3239f9cc675b081697deda9e1b112345c6/tools/quantize/quantize.cpp",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S384",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2609.19169",
+      "returned": {
+        "title": "SiliconBench: Speed, Memory, and Fidelity for LLM Serving on Unified-Memory Desktops",
+        "year": "2026"
+      },
+      "verdict": "VERIFIED",
+      "detail": "all identifiers agree",
+      "checks": [
+        {
+          "resolver": "arxiv",
+          "verdict": "VERIFIED",
+          "detail": "title and year agree with arXiv"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S385",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/igurss/mlx-chronos/blob/main/docs/methodology.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S386",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/igurss/mlx-chronos/blob/main/docs/results_index.json",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S387",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/main/docs/RESULTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S388",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2609.19169",
+      "returned": {
+        "title": "SiliconBench: Speed, Memory, and Fidelity for LLM Serving on Unified-Memory Desktops",
+        "year": "2026"
+      },
+      "verdict": "VERIFIED",
+      "detail": "all identifiers agree",
+      "checks": [
+        {
+          "resolver": "arxiv",
+          "verdict": "VERIFIED",
+          "detail": "title and year agree with arXiv"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S389",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Layr-Labs/mlxfast-qwen38-27b-tf-engine",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S391",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/exo-explore/exo",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S392",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/chadhurley25075-png/pd-bridge",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S393",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Odyssai-eu/Odysseus",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S394",
+      "included": true,
+      "resolver": "url",
+      "url": "https://llm.mlc.ai/docs/microserving/tutorial.html",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S395",
+      "included": true,
+      "resolver": "url",
+      "url": "https://developer.apple.com/documentation/coreai",
+      "http_status": 403,
+      "verdict": "SKIPPED",
+      "detail": "blocked (HTTP 403) \u2014 record access_failed, not absent"
+    },
+    {
+      "id": "S396",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/results/omlx074-2026-11-04/README.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    }
+  ]
+}
