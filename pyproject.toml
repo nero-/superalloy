@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=75.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "smelt"
+version = "0.1.0"
+description = "Recipe-free model preparation orchestrator and forge-ABI contracts for superalloy"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+prepare = [
+    # Local sibling/crate packages `grain` and `superalloy-crucible` are installed
+    # editable at M1 once crucible exists.
+    "safetensors>=0.4",
+    "torch>=2.5",
+    "transformers>=4.48",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.uv]
+managed = false
+
+[tool.setuptools.packages.find]
+include = ["smelt*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
