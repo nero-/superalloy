@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::contract::{cache_geometry_fingerprint, resolve_completion_token_capacity};
 use crate::error::IngotError;
-use crate::proto::{ProgramKind, StorageClass};
+use crate::proto::{CoreParameterSpec, ProgramKind, StorageClass};
 use crate::safetensors::ContainerForm;
 use crate::signing::{CoreClaim, VerifiedCore};
 
@@ -38,6 +38,8 @@ pub struct DeploymentInspect {
     pub continuation_row_bytes: u64,
     pub state_rows_per_request: u64,
     pub program_counts_by_kind: BTreeMap<String, usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub core_parameters: Vec<CoreParameterSpec>,
     pub ranks: Vec<RankInspect>,
 }
 
@@ -119,6 +121,7 @@ pub fn build_inspect_report(verified: &VerifiedCore) -> Result<InspectReport, In
             continuation_row_bytes: cont.row_bytes,
             state_rows_per_request: cont.state_rows_per_request,
             program_counts_by_kind: program_counts,
+            core_parameters: contract.core_parameters.clone(),
             ranks,
         });
     }

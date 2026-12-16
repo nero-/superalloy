@@ -1166,4 +1166,88 @@ mod tests {
         assert!(verify_ingot_native(&packed, Some(&pk_hex)).is_err());
         assert!(verify_ingot_native(&packed, None).is_err());
     }
+
+    #[test]
+    fn export_and_verify_ingot_with_core_parameters() {
+        let dir = temp_dir("core_parameters");
+        let _cleanup = Cleanup(dir.clone());
+
+        let (sk_hex, pk_hex) = generate_ed25519_keypair_native().unwrap();
+        let mut val: Value = serde_json::from_str(&sample_contract_json()).unwrap();
+        val.as_object_mut().unwrap().insert(
+            "core_parameters".to_string(),
+            serde_json::json!([
+                {
+                    "name": "steering_scale",
+                    "default_value": 0.0,
+                    "min_value": 0.0,
+                    "max_value": 1.0,
+                    "affects_prefix_cache": true,
+                    "parameter_index": 0
+                }
+            ]),
+        );
+        // Attach a ValueSource::CoreParameter (43) binding to the first graph using allocation 1.
+        if let Some(graphs) = val.get_mut("graphs").and_then(Value::as_array_mut) {
+            if let Some(g0) = graphs.first_mut().and_then(Value::as_object_mut) {
+                g0.insert(
+                    "inputs".to_string(),
+                    serde_json::json!([
+                        {
+                            "allocation_id": 1,
+                            "byte_offset": 0,
+                            "source": 43,
+                            "indexing": 5,
+                            "value_offset": 0,
+                            "padding": 0,
+                            "core_parameter_index": 0
+                        }
+                    ]),
+                );
+            }
+        }
+
+        let mut payloads = BTreeMap::new();
+        payloads.insert("w.scale".to_string(), vec![0x22u8; 16_384]);
+        let packed = dir.join("core_params.safetensors");
+        let rep = export_ingot_native(
+            &val.to_string(),
+            &payloads,
+            None,
+            &packed,
+            "packed",
+            Some(&sk_hex),
+            Some("superalloy-test"),
+            None,
+            None,
+        )
+        .expect("export with core_parameters");
+        assert_eq!(rep.payload_count, 1);
+
+        let ver = verify_ingot_native(&packed, Some(&pk_hex)).expect("verify core_parameters ingot");
+        assert_eq!(ver["signature_verified"], true);
+        let cp = ver["deployments"][0]["core_parameters"]
+            .as_array()
+            .expect("core_parameters present in inspect report");
+        assert_eq!(cp.len(), 1);
+        assert_eq!(cp[0]["name"], "steering_scale");
+        assert_eq!(cp[0]["affects_prefix_cache"], true);
+        assert_eq!(cp[0]["parameter_index"], 0);
+
+        // Invalid range (min_value > default_value) rejected at export time.
+        let mut bad = val.clone();
+        bad["core_parameters"][0]["min_value"] = serde_json::json!(0.5);
+        assert!(export_ingot_native(
+            &bad.to_string(),
+            &payloads,
+            None,
+            &dir.join("bad_cp.safetensors"),
+            "packed",
+            Some(&sk_hex),
+            Some("superalloy-test"),
+            None,
+            None,
+        )
+        .is_err());
+    }
 }

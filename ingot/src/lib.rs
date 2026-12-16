@@ -14,11 +14,11 @@ pub mod signing;
 
 pub use cache::{CachedIngotEntry, VerifiedBlobCache, VERIFIED_MARKER_FILENAME};
 pub use contract::{
-    cache_geometry_fingerprint, resolve_completion_token_capacity, validate_frontend_contract,
-    validate_sampling_defaults, validate_vision_capacity, PreparedContract,
-    ResolvedSamplingRequest, DEFAULT_COMPLETION_TOKEN_CAPACITY, MAX_MODEL_CONTRACT_VERSION,
-    METAL_ARG_TABLE_MAX_SLOT, MIN_MODEL_CONTRACT_VERSION, STATE_ALIGNMENT_BYTES,
-    SUPPORTED_PAYLOAD_FORMAT_VERSION, TENSOR_STRIDE_ALIGN_BYTES,
+    cache_geometry_fingerprint, resolve_completion_token_capacity, validate_core_parameters,
+    validate_frontend_contract, validate_sampling_defaults, validate_vision_capacity,
+    PreparedContract, ResolvedSamplingRequest, DEFAULT_COMPLETION_TOKEN_CAPACITY,
+    MAX_MODEL_CONTRACT_VERSION, METAL_ARG_TABLE_MAX_SLOT, MIN_MODEL_CONTRACT_VERSION,
+    STATE_ALIGNMENT_BYTES, SUPPORTED_PAYLOAD_FORMAT_VERSION, TENSOR_STRIDE_ALIGN_BYTES,
 };
 pub use error::IngotError;
 pub use executable::{
@@ -191,6 +191,7 @@ mod tests {
                         indexing: InputIndexing::ActiveRow as i32,
                         value_offset: 0,
                         padding: 0,
+                        core_parameter_index: 0,
                     }],
                     state: vec![StateAccess {
                         allocation_id: 4,
@@ -259,6 +260,7 @@ mod tests {
                     block_size: 32,
                 }),
             }],
+            core_parameters: vec![],
         }
     }
 
@@ -947,5 +949,117 @@ mod tests {
             assert_eq!(entry.offset as usize % INGOT_ALIGNMENT, 0);
             assert_eq!(sf.read_tensor(name).unwrap(), *expected);
         }
+    }
+
+    #[test]
+    fn core_parameter_spec_validation_and_protobuf_roundtrip() {
+        use prost::Message;
+
+        // 1. Valid core parameters + ValueSource::CoreParameter (43) binding pass validation
+        //    and round-trip cleanly through Protobuf wire format.
+        assert_eq!(ValueSource::CoreParameter as i32, 43);
+
+        let mut s = sample_serving_contract();
+        s.core_parameters = vec![
+            CoreParameterSpec {
+                name: "steering_scale".to_string(),
+                default_value: 0.0,
+                min_value: 0.0,
+                max_value: 1.0,
+                affects_prefix_cache: true,
+                parameter_index: 0,
+            },
+            CoreParameterSpec {
+                name: "alpha".to_string(),
+                default_value: 0.5,
+                min_value: -1.0,
+                max_value: 2.0,
+                affects_prefix_cache: false,
+                parameter_index: 1,
+            },
+        ];
+        s.graphs[0].inputs.push(ValueBinding {
+            allocation_id: 2,
+            byte_offset: 64,
+            source: ValueSource::CoreParameter as i32,
+            indexing: InputIndexing::ActiveRow as i32,
+            value_offset: 0,
+            padding: 0,
+            core_parameter_index: 0,
+        });
+
+        let prepared =
+            PreparedContract::from_serving_contract(s.clone(), sample_allocations(), vec![])
+                .expect("valid core parameters must pass");
+        let encoded = prepared.serving.encode_to_vec();
+        let decoded = ServingContract::decode(encoded.as_slice()).expect("decode contract");
+        assert_eq!(decoded.core_parameters, s.core_parameters);
+        assert_eq!(decoded.graphs[0].inputs[1].source, 43);
+        assert_eq!(decoded.graphs[0].inputs[1].core_parameter_index, 0);
+
+        // 2. Empty name rejected.
+        let mut bad_empty = s.clone();
+        bad_empty.core_parameters[0].name = String::new();
+        assert!(
+            PreparedContract::from_serving_contract(bad_empty, sample_allocations(), vec![])
+                .is_err()
+        );
+
+        // 3. Duplicate name rejected.
+        let mut bad_dup_name = s.clone();
+        bad_dup_name.core_parameters[1].name = "steering_scale".to_string();
+        assert!(
+            PreparedContract::from_serving_contract(bad_dup_name, sample_allocations(), vec![])
+                .is_err()
+        );
+
+        // 4. Duplicate parameter_index rejected.
+        let mut bad_dup_idx = s.clone();
+        bad_dup_idx.core_parameters[1].parameter_index = 0;
+        assert!(
+            PreparedContract::from_serving_contract(bad_dup_idx, sample_allocations(), vec![])
+                .is_err()
+        );
+
+        // 5. Non-finite bounds/defaults rejected.
+        for bad_val in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut bad_nan = s.clone();
+            bad_nan.core_parameters[0].default_value = bad_val;
+            assert!(
+                PreparedContract::from_serving_contract(bad_nan, sample_allocations(), vec![])
+                    .is_err()
+            );
+        }
+
+        // 6. Out-of-order bounds (min > default or default > max) rejected.
+        let mut bad_range1 = s.clone();
+        bad_range1.core_parameters[0].min_value = 0.5;
+        bad_range1.core_parameters[0].default_value = 0.25;
+        assert!(
+            PreparedContract::from_serving_contract(bad_range1, sample_allocations(), vec![])
+                .is_err()
+        );
+
+        let mut bad_range2 = s.clone();
+        bad_range2.core_parameters[0].default_value = 1.5;
+        bad_range2.core_parameters[0].max_value = 1.0;
+        assert!(
+            PreparedContract::from_serving_contract(bad_range2, sample_allocations(), vec![])
+                .is_err()
+        );
+
+        // 7. ValueSource::CoreParameter referencing undeclared core_parameter_index rejected.
+        let mut bad_binding = s.clone();
+        bad_binding.graphs[0].inputs[1].core_parameter_index = 7;
+        assert!(
+            PreparedContract::from_serving_contract(bad_binding, sample_allocations(), vec![])
+                .is_err()
+        );
+
+        // 8. Legacy v1..v3 contract with empty core_parameters passes cleanly.
+        let legacy = sample_serving_contract();
+        assert!(legacy.core_parameters.is_empty());
+        PreparedContract::from_serving_contract(legacy, sample_allocations(), vec![])
+            .expect("legacy contract without core_parameters must pass");
     }
 }

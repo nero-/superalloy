@@ -1,14 +1,16 @@
 //! Dedicated P-core-pinned OS model worker thread owning `ProgramExecutor` +
 //! `UsefulWorkScheduler` + `SingleRankCoordinator`, bridged via bounded channels to Axum.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use superalloy_ingot::proto::{DefaultSamplingParameters, FrontendContract, ProgramKind, ValueSource};
+use superalloy_ingot::proto::{
+    CoreParameterSpec, DefaultSamplingParameters, FrontendContract, ProgramKind, ValueSource,
+};
 use superalloy_ingot::ResolvedSamplingRequest;
 use superalloy_lattice::{RankConsensus, RankCoordinator, SingleRankCoordinator};
 use superalloy_temper::HostStore;
@@ -53,6 +55,7 @@ pub struct InferenceRequest {
     pub prompt_tokens: Vec<u32>,
     pub max_output_tokens: usize,
     pub sampling: ResolvedSamplingRequest,
+    pub core_parameters: Vec<(String, f32)>,
     pub seed: u64,
     pub verbatim: bool,
     pub stops: StopConfig,
@@ -93,6 +96,7 @@ pub struct ModelInfo {
     pub vocab_size: usize,
     pub sampling_defaults: DefaultSamplingParameters,
     pub frontend_contract: Option<FrontendContract>,
+    pub core_parameters: Vec<CoreParameterSpec>,
 }
 
 enum WorkerCommand {
@@ -173,6 +177,7 @@ impl EngineHandle {
             vocab_size,
             sampling_defaults,
             frontend_contract: serving.frontend.clone(),
+            core_parameters: serving.core_parameters.clone(),
         });
 
         let poison = PoisonState::new();
@@ -197,7 +202,8 @@ impl EngineHandle {
             config.queue_capacity,
             config.policy,
             host_store,
-        )?;
+        )?
+        .with_core_parameter_specs(serving.core_parameters.clone());
         let ingress_limit = scheduler.ingress_limit();
         let device_ordinal = model.config.device_ordinal;
         let executor = ProgramExecutor::new(
@@ -327,6 +333,15 @@ impl EngineHandle {
         ))
     }
 
+    /// Validate and resolve per-request `core_parameters` against the serving contract's
+    /// declared [`CoreParameterSpec`] table.
+    pub fn resolve_core_parameters(
+        &self,
+        requested: Option<&BTreeMap<String, f32>>,
+    ) -> Result<Vec<(String, f32)>, ForgeError> {
+        resolve_core_parameters(&self.info.core_parameters, requested)
+    }
+
     /// Admit a request onto the bounded ingress queue (`<= queue_capacity + max_active`).
     pub fn submit(
         &self,
@@ -395,6 +410,46 @@ impl EngineHandle {
             }
         }
     }
+}
+
+/// Validate requested `core_parameters` against `specs`:
+/// - Unknown parameter names return [`ForgeError::InvalidRequest`] (`HTTP 400`).
+/// - Non-finite or out-of-range (`< min_value || > max_value`) values return
+///   [`ForgeError::InvalidRequest`] (`HTTP 400`).
+/// - Omitted declared parameters default to `spec.default_value`.
+pub fn resolve_core_parameters(
+    specs: &[CoreParameterSpec],
+    requested: Option<&BTreeMap<String, f32>>,
+) -> Result<Vec<(String, f32)>, ForgeError> {
+    if let Some(req_map) = requested {
+        for (name, &val) in req_map {
+            let Some(spec) = specs.iter().find(|s| s.name == *name) else {
+                return Err(ForgeError::InvalidRequest(format!(
+                    "unknown core parameter `{name}`"
+                )));
+            };
+            if !val.is_finite() {
+                return Err(ForgeError::InvalidRequest(format!(
+                    "core parameter `{name}` value must be finite"
+                )));
+            }
+            if val < spec.min_value || val > spec.max_value {
+                return Err(ForgeError::InvalidRequest(format!(
+                    "core parameter `{name}` value {val} out of allowed range [{}, {}]",
+                    spec.min_value, spec.max_value
+                )));
+            }
+        }
+    }
+
+    let mut resolved = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let val = requested
+            .and_then(|m| m.get(&spec.name).copied())
+            .unwrap_or(spec.default_value);
+        resolved.push((spec.name.clone(), val));
+    }
+    Ok(resolved)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -481,6 +536,7 @@ fn run_worker_loop(
                         max_output_tokens: req.max_output_tokens,
                         seed: req.seed,
                         sampling: Some(req.sampling),
+                        core_parameters: req.core_parameters,
                         constrained,
                         has_host_stops,
                         arrival_ns: now_ns,
@@ -830,8 +886,10 @@ fn kv_consumed_before_step(view: &ActiveRequestStageView) -> usize {
 }
 
 /// Encode the host-to-GPU staging payload for a single `ValueSource` binding.
+#[allow(clippy::too_many_arguments)]
 fn encode_value_source_bytes(
     src: ValueSource,
+    core_parameter_index: u32,
     avail_bytes: usize,
     lane_cap: usize,
     plan: &ScheduledPlan,
@@ -1056,14 +1114,30 @@ fn encode_value_source_bytes(
                 Some(mask_bytes)
             }
         }
+        ValueSource::CoreParameter => {
+            let n = lane_cap.min(avail_bytes / 4);
+            if n == 0 {
+                return None;
+            }
+            let param_idx = core_parameter_index as usize;
+            let mut values = vec![0.0f32; n];
+            for (i, lane) in plan.lanes.iter().enumerate().take(n) {
+                if let Some(view) = scheduler.active_request_stage_view(lane.request_id) {
+                    if let Some(&v) = view.core_parameters.get(param_idx) {
+                        values[i] = v;
+                    }
+                }
+            }
+            Some(values.iter().flat_map(|v| v.to_le_bytes()).collect())
+        }
         _ => None,
     }
 }
 
 /// Stage per-lane host input bindings (`RequestSlot`, `RequestGeneration`, `QueryLength`,
 /// `PromptToken`, `PendingToken`, `PromptPosition`, `PageTable`, `ConsumedTokens`, `PrefillRow`,
-/// `SamplingSeed`, `SamplingParameters`, `GrammarMask`) into the upcoming frame's disjoint
-/// staging buffer so 2-frame pipelining is 100% race-free on shared UMA buffers.
+/// `SamplingSeed`, `SamplingParameters`, `GrammarMask`, `CoreParameter`) into the upcoming
+/// frame's disjoint staging buffer so 2-frame pipelining is 100% race-free on shared UMA buffers.
 fn upload_plan_inputs(
     executor: &mut ProgramExecutor,
     plan: &ScheduledPlan,
@@ -1086,6 +1160,7 @@ fn upload_plan_inputs(
             .unwrap_or(0);
         if let Some(bytes) = encode_value_source_bytes(
             src,
+            binding.core_parameter_index,
             avail_bytes,
             lane_cap,
             plan,
@@ -1195,6 +1270,7 @@ mod tests {
                 max_output_tokens: 16,
                 seed: 0xDEAD_BEEF_1234_5678,
                 sampling: Some(sampling),
+                core_parameters: Vec::new(),
                 constrained: false,
                 has_host_stops: false,
                 arrival_ns: 0,
@@ -1236,6 +1312,7 @@ mod tests {
 
         let pt_bytes = encode_value_source_bytes(
             ValueSource::PromptToken,
+            0,
             8 * 4,
             lane_cap,
             &plan_tp,
@@ -1248,6 +1325,7 @@ mod tests {
 
         let pos_bytes = encode_value_source_bytes(
             ValueSource::PromptPosition,
+            0,
             8 * 4,
             lane_cap,
             &plan_tp,
@@ -1260,6 +1338,7 @@ mod tests {
 
         let qlen_bytes = encode_value_source_bytes(
             ValueSource::QueryLength,
+            0,
             lane_cap * 4,
             lane_cap,
             &plan_tp,
@@ -1272,6 +1351,7 @@ mod tests {
 
         let cons_bytes = encode_value_source_bytes(
             ValueSource::ConsumedTokens,
+            0,
             lane_cap * 8,
             lane_cap,
             &plan_tp,
@@ -1284,6 +1364,7 @@ mod tests {
 
         let ptab_bytes = encode_value_source_bytes(
             ValueSource::PageTable,
+            0,
             lane_cap * 4 * 4, // 4 pages per seq
             lane_cap,
             &plan_tp,
@@ -1302,6 +1383,7 @@ mod tests {
 
         let seed_bytes = encode_value_source_bytes(
             ValueSource::SamplingSeed,
+            0,
             lane_cap * 8,
             lane_cap,
             &plan_tp,
@@ -1314,6 +1396,7 @@ mod tests {
 
         let sp_bytes = encode_value_source_bytes(
             ValueSource::SamplingParameters,
+            0,
             lane_cap * 32,
             lane_cap,
             &plan_tp,
@@ -1369,6 +1452,7 @@ mod tests {
 
         let d1_toks = encode_value_source_bytes(
             ValueSource::PromptToken,
+            0,
             lane_cap * 4,
             lane_cap,
             &plan_d1,
@@ -1381,6 +1465,7 @@ mod tests {
 
         let d1_pos = encode_value_source_bytes(
             ValueSource::PromptPosition,
+            0,
             lane_cap * 4,
             lane_cap,
             &plan_d1,
@@ -1393,6 +1478,7 @@ mod tests {
 
         let d1_qlen = encode_value_source_bytes(
             ValueSource::QueryLength,
+            0,
             lane_cap * 4,
             lane_cap,
             &plan_d1,
@@ -1405,6 +1491,7 @@ mod tests {
 
         let d1_cons = encode_value_source_bytes(
             ValueSource::ConsumedTokens,
+            0,
             lane_cap * 8,
             lane_cap,
             &plan_d1,
@@ -1441,6 +1528,7 @@ mod tests {
         assert_eq!(plan_d2.kind, ProgramKind::Decode);
         let d2_toks = encode_value_source_bytes(
             ValueSource::PendingToken,
+            0,
             lane_cap * 4,
             lane_cap,
             &plan_d2,
@@ -1452,6 +1540,7 @@ mod tests {
         assert_eq!(decode_i32s(&d2_toks), vec![88, 0, 0, 0]);
         let d2_pos = encode_value_source_bytes(
             ValueSource::PromptPosition,
+            0,
             lane_cap * 4,
             lane_cap,
             &plan_d2,
@@ -1463,6 +1552,7 @@ mod tests {
         assert_eq!(decode_i32s(&d2_pos), vec![6, -1, -1, -1]);
         let d2_cons = encode_value_source_bytes(
             ValueSource::ConsumedTokens,
+            0,
             lane_cap * 8,
             lane_cap,
             &plan_d2,
@@ -1504,6 +1594,7 @@ mod tests {
                 max_output_tokens: 8,
                 seed: 99,
                 sampling: None,
+                core_parameters: Vec::new(),
                 constrained: false,
                 has_host_stops: false,
                 arrival_ns: 0,
@@ -1526,25 +1617,25 @@ mod tests {
         assert_eq!(p1.kind, ProgramKind::Prefill);
         assert_eq!(
             decode_i32s(
-                &encode_value_source_bytes(ValueSource::PromptToken, 4 * 4, 2, &p1, &sched, &streams, &tok).unwrap()
+                &encode_value_source_bytes(ValueSource::PromptToken, 0, 4 * 4, 2, &p1, &sched, &streams, &tok).unwrap()
             ),
             vec![10, 20, 30, 40]
         );
         assert_eq!(
             decode_i32s(
-                &encode_value_source_bytes(ValueSource::PromptPosition, 4 * 4, 2, &p1, &sched, &streams, &tok).unwrap()
+                &encode_value_source_bytes(ValueSource::PromptPosition, 0, 4 * 4, 2, &p1, &sched, &streams, &tok).unwrap()
             ),
             vec![0, 1, 2, 3]
         );
         assert_eq!(
             decode_i32s(
-                &encode_value_source_bytes(ValueSource::QueryLength, 2 * 4, 2, &p1, &sched, &streams, &tok).unwrap()
+                &encode_value_source_bytes(ValueSource::QueryLength, 0, 2 * 4, 2, &p1, &sched, &streams, &tok).unwrap()
             ),
             vec![4, 0]
         );
         assert_eq!(
             decode_i64s(
-                &encode_value_source_bytes(ValueSource::ConsumedTokens, 2 * 8, 2, &p1, &sched, &streams, &tok).unwrap()
+                &encode_value_source_bytes(ValueSource::ConsumedTokens, 0, 2 * 8, 2, &p1, &sched, &streams, &tok).unwrap()
             ),
             vec![0, 0]
         );
@@ -1557,25 +1648,25 @@ mod tests {
         assert_eq!(p2.kind, ProgramKind::TerminalPrefill);
         assert_eq!(
             decode_i32s(
-                &encode_value_source_bytes(ValueSource::PromptToken, 4 * 4, 2, &p2, &sched, &streams, &tok).unwrap()
+                &encode_value_source_bytes(ValueSource::PromptToken, 0, 4 * 4, 2, &p2, &sched, &streams, &tok).unwrap()
             ),
             vec![50, 60, 0, 0]
         );
         assert_eq!(
             decode_i32s(
-                &encode_value_source_bytes(ValueSource::PromptPosition, 4 * 4, 2, &p2, &sched, &streams, &tok).unwrap()
+                &encode_value_source_bytes(ValueSource::PromptPosition, 0, 4 * 4, 2, &p2, &sched, &streams, &tok).unwrap()
             ),
             vec![4, 5, -1, -1]
         );
         assert_eq!(
             decode_i32s(
-                &encode_value_source_bytes(ValueSource::QueryLength, 2 * 4, 2, &p2, &sched, &streams, &tok).unwrap()
+                &encode_value_source_bytes(ValueSource::QueryLength, 0, 2 * 4, 2, &p2, &sched, &streams, &tok).unwrap()
             ),
             vec![2, 0]
         );
         assert_eq!(
             decode_i64s(
-                &encode_value_source_bytes(ValueSource::ConsumedTokens, 2 * 8, 2, &p2, &sched, &streams, &tok).unwrap()
+                &encode_value_source_bytes(ValueSource::ConsumedTokens, 0, 2 * 8, 2, &p2, &sched, &streams, &tok).unwrap()
             ),
             vec![4, 0]
         );
@@ -1629,6 +1720,7 @@ mod tests {
                 max_output_tokens: 10,
                 seed: 111,
                 sampling: Some(s1),
+                core_parameters: Vec::new(),
                 constrained: false,
                 has_host_stops: false,
                 arrival_ns: 0,
@@ -1641,6 +1733,7 @@ mod tests {
                 max_output_tokens: 12,
                 seed: 222,
                 sampling: Some(s2),
+                core_parameters: Vec::new(),
                 constrained: false,
                 has_host_stops: false,
                 arrival_ns: 1,
@@ -1707,22 +1800,22 @@ mod tests {
         let lane_cap = 4usize;
 
         let toks = decode_i32s(
-            &encode_value_source_bytes(ValueSource::PromptToken, lane_cap * 4, lane_cap, &plan, &sched, &streams, &tok).unwrap()
+            &encode_value_source_bytes(ValueSource::PromptToken, 0, lane_cap * 4, lane_cap, &plan, &sched, &streams, &tok).unwrap()
         );
         let poss = decode_i32s(
-            &encode_value_source_bytes(ValueSource::PromptPosition, lane_cap * 4, lane_cap, &plan, &sched, &streams, &tok).unwrap()
+            &encode_value_source_bytes(ValueSource::PromptPosition, 0, lane_cap * 4, lane_cap, &plan, &sched, &streams, &tok).unwrap()
         );
         let qlens = decode_i32s(
-            &encode_value_source_bytes(ValueSource::QueryLength, lane_cap * 4, lane_cap, &plan, &sched, &streams, &tok).unwrap()
+            &encode_value_source_bytes(ValueSource::QueryLength, 0, lane_cap * 4, lane_cap, &plan, &sched, &streams, &tok).unwrap()
         );
         let conss = decode_i64s(
-            &encode_value_source_bytes(ValueSource::ConsumedTokens, lane_cap * 8, lane_cap, &plan, &sched, &streams, &tok).unwrap()
+            &encode_value_source_bytes(ValueSource::ConsumedTokens, 0, lane_cap * 8, lane_cap, &plan, &sched, &streams, &tok).unwrap()
         );
         let seeds = decode_u64s(
-            &encode_value_source_bytes(ValueSource::SamplingSeed, lane_cap * 8, lane_cap, &plan, &sched, &streams, &tok).unwrap()
+            &encode_value_source_bytes(ValueSource::SamplingSeed, 0, lane_cap * 8, lane_cap, &plan, &sched, &streams, &tok).unwrap()
         );
         let ptab = decode_i32s(
-            &encode_value_source_bytes(ValueSource::PageTable, lane_cap * 4 * 4, lane_cap, &plan, &sched, &streams, &tok).unwrap()
+            &encode_value_source_bytes(ValueSource::PageTable, 0, lane_cap * 4 * 4, lane_cap, &plan, &sched, &streams, &tok).unwrap()
         );
 
         for (i, lane) in plan.lanes.iter().enumerate() {
@@ -1746,5 +1839,350 @@ mod tests {
         assert_eq!(&conss[2..], &[0, 0]);
         assert_eq!(&seeds[2..], &[0, 0]);
         assert!(ptab[8..].iter().all(|&x| x == 0));
+    }
+
+    fn decode_f32s(bytes: &[u8]) -> Vec<f32> {
+        bytes
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn core_parameters_validation_ranges_defaults_and_unknown_rejection() {
+        let specs = vec![
+            CoreParameterSpec {
+                name: "steering_scale".to_string(),
+                default_value: 0.0,
+                min_value: 0.0,
+                max_value: 1.0,
+                affects_prefix_cache: true,
+                parameter_index: 0,
+            },
+            CoreParameterSpec {
+                name: "alpha".to_string(),
+                default_value: 0.25,
+                min_value: -1.0,
+                max_value: 2.0,
+                affects_prefix_cache: false,
+                parameter_index: 1,
+            },
+        ];
+
+        // Omitted -> declared defaults.
+        let defaults = resolve_core_parameters(&specs, None).unwrap();
+        assert_eq!(
+            defaults,
+            vec![
+                ("steering_scale".to_string(), 0.0),
+                ("alpha".to_string(), 0.25),
+            ]
+        );
+
+        // Valid values 0.0 / 0.5 / 1.0 accepted.
+        for val in [0.0f32, 0.5, 1.0] {
+            let mut map = BTreeMap::new();
+            map.insert("steering_scale".to_string(), val);
+            let res = resolve_core_parameters(&specs, Some(&map)).unwrap();
+            assert_eq!(res[0], ("steering_scale".to_string(), val));
+            assert_eq!(res[1], ("alpha".to_string(), 0.25));
+        }
+
+        // Out-of-range (1.5 > max 1.0, -0.1 < min 0.0) -> InvalidRequest (HTTP 400).
+        for bad in [1.5f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut map = BTreeMap::new();
+            map.insert("steering_scale".to_string(), bad);
+            let err = resolve_core_parameters(&specs, Some(&map)).unwrap_err();
+            assert!(matches!(err, ForgeError::InvalidRequest(_)), "got {err:?}");
+        }
+
+        // Unknown parameter name -> InvalidRequest (HTTP 400).
+        let mut unknown = BTreeMap::new();
+        unknown.insert("nonexistent_param".to_string(), 0.5);
+        let err = resolve_core_parameters(&specs, Some(&unknown)).unwrap_err();
+        assert!(matches!(err, ForgeError::InvalidRequest(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn scheduler_prefix_cache_isolates_core_parameters_0_vs_1() {
+        let graphs = vec![
+            make_graph("terminal_prefill_128", ProgramKind::TerminalPrefill, 1, 128),
+            make_graph("decode_b4", ProgramKind::Decode, 4, 4),
+        ];
+        let specs = vec![
+            CoreParameterSpec {
+                name: "steering_scale".to_string(),
+                default_value: 0.0,
+                min_value: 0.0,
+                max_value: 1.0,
+                affects_prefix_cache: true,
+                parameter_index: 0,
+            },
+            CoreParameterSpec {
+                name: "alpha".to_string(),
+                default_value: 0.5,
+                min_value: 0.0,
+                max_value: 2.0,
+                affects_prefix_cache: false,
+                parameter_index: 1,
+            },
+        ];
+        let mut sched = UsefulWorkScheduler::new(
+            "unit-test-core-params-cache",
+            &graphs,
+            4,
+            256,
+            64,
+            1024,
+            256,
+            32,
+            5,
+            8,
+            16,
+            PolicyConfig::balanced(),
+            None,
+        )
+        .unwrap()
+        .with_core_parameter_specs(specs);
+
+        let prompt: Vec<u32> = (10..74).collect(); // 64 tokens = 1 full page
+        let pages = sched.prefix_tree.pages.alloc(1).unwrap();
+        let snap = sched.prefix_tree.snapshots.alloc().unwrap();
+        sched
+            .publish_checkpoint(
+                None,
+                &prompt,
+                &[
+                    ("steering_scale".to_string(), 0.0),
+                    ("alpha".to_string(), 0.5),
+                ],
+                pages,
+                snap,
+                superalloy_temper::RetentionRole::Message,
+            )
+            .unwrap();
+
+        // Request 1: steering_scale=0.0, different non-prefix-affecting alpha=1.5 -> MUST HIT!
+        sched
+            .enqueue_request(SchedulerRequest {
+                id: 1,
+                prompt_tokens: prompt.clone(),
+                max_output_tokens: 8,
+                seed: 1,
+                sampling: None,
+                core_parameters: vec![
+                    ("steering_scale".to_string(), 0.0),
+                    ("alpha".to_string(), 1.5),
+                ],
+                constrained: false,
+                has_host_stops: false,
+                arrival_ns: 0,
+            })
+            .unwrap();
+
+        // Request 2: steering_scale=1.0 -> MUST MISS (never shares checkpoint with 0.0)!
+        sched
+            .enqueue_request(SchedulerRequest {
+                id: 2,
+                prompt_tokens: prompt.clone(),
+                max_output_tokens: 8,
+                seed: 2,
+                sampling: None,
+                core_parameters: vec![
+                    ("steering_scale".to_string(), 1.0),
+                    ("alpha".to_string(), 0.5),
+                ],
+                constrained: false,
+                has_host_stops: false,
+                arrival_ns: 1,
+            })
+            .unwrap();
+
+        sched.advance_to(100).unwrap();
+        let snap_metrics = sched.metrics_snapshot();
+        assert_eq!(snap_metrics.prefix_hits_total, 1);
+        assert_eq!(snap_metrics.prefix_misses_total, 1);
+
+        let v1 = sched.active_request_stage_view(1).unwrap();
+        let v2 = sched.active_request_stage_view(2).unwrap();
+        assert_eq!(v1.consumed_tokens, 64);
+        assert_eq!(v2.consumed_tokens, 0);
+        assert_eq!(v1.core_parameters, vec![0.0, 1.5]);
+        assert_eq!(v2.core_parameters, vec![1.0, 0.5]);
+    }
+
+    #[test]
+    fn value_source_staging_core_parameter_mixed_batch() {
+        let graphs = vec![
+            make_graph("terminal_prefill_8", ProgramKind::TerminalPrefill, 1, 8),
+            make_graph("decode_b4", ProgramKind::Decode, 4, 4),
+        ];
+        let specs = vec![
+            CoreParameterSpec {
+                name: "steering_scale".to_string(),
+                default_value: 0.0,
+                min_value: 0.0,
+                max_value: 1.0,
+                affects_prefix_cache: true,
+                parameter_index: 0,
+            },
+            CoreParameterSpec {
+                name: "alpha".to_string(),
+                default_value: 0.0,
+                min_value: 0.0,
+                max_value: 2.0,
+                affects_prefix_cache: false,
+                parameter_index: 1,
+            },
+        ];
+        let mut sched = UsefulWorkScheduler::new(
+            "unit-test-mixed-core-param",
+            &graphs,
+            4,
+            128,
+            64,
+            1024,
+            256,
+            32,
+            5,
+            8,
+            16,
+            PolicyConfig::balanced(),
+            None,
+        )
+        .unwrap()
+        .with_core_parameter_specs(specs);
+
+        // Request 1: steering_scale = 0.0, alpha = 0.25
+        sched
+            .enqueue_request(SchedulerRequest {
+                id: 1,
+                prompt_tokens: vec![1, 2, 3],
+                max_output_tokens: 10,
+                seed: 10,
+                sampling: None,
+                core_parameters: vec![
+                    ("steering_scale".to_string(), 0.0),
+                    ("alpha".to_string(), 0.25),
+                ],
+                constrained: false,
+                has_host_stops: false,
+                arrival_ns: 0,
+            })
+            .unwrap();
+        // Request 2: steering_scale = 1.0, alpha = 1.75
+        sched
+            .enqueue_request(SchedulerRequest {
+                id: 2,
+                prompt_tokens: vec![4, 5, 6, 7],
+                max_output_tokens: 10,
+                seed: 20,
+                sampling: None,
+                core_parameters: vec![
+                    ("steering_scale".to_string(), 1.0),
+                    ("alpha".to_string(), 1.75),
+                ],
+                constrained: false,
+                has_host_stops: false,
+                arrival_ns: 1,
+            })
+            .unwrap();
+        sched.advance_to(100).unwrap();
+
+        let timing = FrameTiming {
+            fence: 1,
+            frame_index: 0,
+            gpu_duration_ns: 500_000,
+            wall_duration_ns: 500_000,
+            was_isolated: true,
+        };
+
+        // Drive both requests through prefill into the SAME 2-lane Decode batch!
+        let mut fence = 0u64;
+        let plan = loop {
+            let plan = sched.plan().expect("plan");
+            if plan.kind == ProgramKind::Decode && plan.lanes.len() == 2 {
+                break plan;
+            }
+            fence += 1;
+            assert!(fence <= 8, "did not reach 2-lane mixed-parameter Decode batch");
+            sched.commit(&plan, fence).unwrap();
+            let recs: Vec<CompletionRecord> = plan
+                .lanes
+                .iter()
+                .enumerate()
+                .map(|(idx, lane)| {
+                    let v = sched.active_request_stage_view(lane.request_id).unwrap();
+                    CompletionRecord {
+                        lane: idx,
+                        generation: lane.generation as i64,
+                        submission_sequence: fence as i64,
+                        consumed_tokens: (v.consumed_tokens + v.generated_tokens.len() + 1) as i64,
+                        generated_tokens: (v.generated_tokens.len() + 1) as i64,
+                        token_id: 42,
+                        status: CompletionStatus::Running,
+                        error_code: 0,
+                        emitted_count: 1,
+                        offered_drafts: 0,
+                        accepted_drafts: 0,
+                        copy_offered_mask: 0,
+                        draft_cache_consumed: -1,
+                        verification_width: 1,
+                        tokens: vec![42],
+                    }
+                })
+                .collect();
+            sched.complete(fence, &recs, timing, fence * 1_000).unwrap();
+        };
+
+        let streams = HashMap::new();
+        let tok = NativeTokenizer::byte_fallback(300, vec![256]);
+        let lane_cap = 4usize;
+
+        // Parameter index 0 (steering_scale): [lane0=0.0, lane1=1.0, inactive=0.0, inactive=0.0]
+        let cp0_bytes = encode_value_source_bytes(
+            ValueSource::CoreParameter,
+            0,
+            lane_cap * 4,
+            lane_cap,
+            &plan,
+            &sched,
+            &streams,
+            &tok,
+        )
+        .unwrap();
+        let cp0 = decode_f32s(&cp0_bytes);
+        let expected_p0: Vec<f32> = plan
+            .lanes
+            .iter()
+            .map(|l| if l.request_id == 1 { 0.0 } else { 1.0 })
+            .chain(std::iter::repeat_n(0.0, lane_cap - plan.lanes.len()))
+            .collect();
+        assert_eq!(cp0, expected_p0);
+        // Verify both 0.0 and 1.0 are concurrently present in the same GPU decode step!
+        assert!(cp0[..2].contains(&0.0) && cp0[..2].contains(&1.0));
+        assert_eq!(&cp0[2..], &[0.0, 0.0]);
+
+        // Parameter index 1 (alpha): [lane0=0.25, lane1=1.75, inactive=0.0, inactive=0.0]
+        let cp1_bytes = encode_value_source_bytes(
+            ValueSource::CoreParameter,
+            1,
+            lane_cap * 4,
+            lane_cap,
+            &plan,
+            &sched,
+            &streams,
+            &tok,
+        )
+        .unwrap();
+        let cp1 = decode_f32s(&cp1_bytes);
+        let expected_p1: Vec<f32> = plan
+            .lanes
+            .iter()
+            .map(|l| if l.request_id == 1 { 0.25 } else { 1.75 })
+            .chain(std::iter::repeat_n(0.0, lane_cap - plan.lanes.len()))
+            .collect();
+        assert_eq!(cp1, expected_p1);
+        assert_eq!(&cp1[2..], &[0.0, 0.0]);
     }
 }

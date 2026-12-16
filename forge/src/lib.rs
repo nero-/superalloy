@@ -32,7 +32,9 @@ pub use program_format::{
     PipelineSpec, SerializedProgram, SerializedProgramBundle, SymbolicArg, SymbolicOp,
     PROGRAM_BUNDLE_VERSION,
 };
-pub use runtime::{EngineConfig, EngineHandle, InferenceRequest, ModelInfo, StreamEvent};
+pub use runtime::{
+    resolve_core_parameters, EngineConfig, EngineHandle, InferenceRequest, ModelInfo, StreamEvent,
+};
 pub use scheduler::cost::{CostCatalog, EstimateFreshness, GraphCostKey, DEFAULT_ESTIMATE_TTL_NS};
 pub use scheduler::policy::{PolicyConfig, PolicyPreset, ScheduledPlan, SelectionReason};
 pub use scheduler::{

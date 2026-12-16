@@ -296,6 +296,7 @@ fn build_real_metal4_ingot(
             indexing: InputIndexing::Scalar as i32,
             value_offset: 0,
             padding: 0,
+            core_parameter_index: 0,
         },
         ValueBinding {
             allocation_id: 3,
@@ -304,6 +305,7 @@ fn build_real_metal4_ingot(
             indexing: InputIndexing::Scalar as i32,
             value_offset: 0,
             padding: 0,
+            core_parameter_index: 0,
         },
         ValueBinding {
             allocation_id: 4,
@@ -312,6 +314,7 @@ fn build_real_metal4_ingot(
             indexing: InputIndexing::ActiveRow as i32,
             value_offset: 0,
             padding: 0,
+            core_parameter_index: 0,
         },
         ValueBinding {
             allocation_id: 5,
@@ -320,6 +323,7 @@ fn build_real_metal4_ingot(
             indexing: InputIndexing::ActiveRow as i32,
             value_offset: 0,
             padding: 0,
+            core_parameter_index: 0,
         },
         ValueBinding {
             allocation_id: 15,
@@ -328,6 +332,7 @@ fn build_real_metal4_ingot(
             indexing: InputIndexing::ActiveRow as i32,
             value_offset: 0,
             padding: 0,
+            core_parameter_index: 0,
         },
     ];
 
@@ -485,6 +490,14 @@ fn build_real_metal4_ingot(
             status_offset: 0,
         }],
         tensors: vec![],
+        core_parameters: vec![CoreParameterSpec {
+            name: "steering_scale".to_string(),
+            default_value: 0.0,
+            min_value: 0.0,
+            max_value: 1.0,
+            affects_prefix_cache: true,
+            parameter_index: 0,
+        }],
     };
 
     let allocations = vec![
@@ -1099,6 +1112,7 @@ fn scheduler_median9_ledgers_speculation_preemption_and_temper_integration() {
             max_output_tokens: 16,
             seed: 1,
             sampling: None,
+            core_parameters: Vec::new(),
             constrained: false,
             has_host_stops: false,
             arrival_ns: 0,
@@ -1111,6 +1125,7 @@ fn scheduler_median9_ledgers_speculation_preemption_and_temper_integration() {
             max_output_tokens: 16,
             seed: 2,
             sampling: None,
+            core_parameters: Vec::new(),
             constrained: false,
             has_host_stops: false,
             arrival_ns: 1,
@@ -1123,6 +1138,7 @@ fn scheduler_median9_ledgers_speculation_preemption_and_temper_integration() {
             max_output_tokens: 16,
             seed: 3,
             sampling: None,
+            core_parameters: Vec::new(),
             constrained: false,
             has_host_stops: false,
             arrival_ns: 2,
@@ -1596,6 +1612,178 @@ async fn e2e_real_metal4_http_sse_ws_grammar_poison_and_drain() {
     assert!(saw_completed, "WebSocket /v1/responses must emit response.completed");
     let _ = ws_stream.close(None).await;
     server_task.abort();
+
+    // 9b. HTTP `core_parameters` validation across all 4 endpoints:
+    //     valid 0.0 / 0.5 / 1.0 -> 200 OK; out-of-range 1.5 -> 400; unknown name -> 400.
+    for val in [0.0f32, 0.5, 1.0] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .header("authorization", "Bearer secret-token")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "messages": [{"role": "user", "content": "hi"}],
+                            "core_parameters": {"steering_scale": val}
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "valid steering_scale={val} must succeed");
+    }
+
+    let bad_range_chat = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("authorization", "Bearer secret-token")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "core_parameters": {"steering_scale": 1.5}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_range_chat.status(), StatusCode::BAD_REQUEST);
+
+    let unknown_param_chat = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("authorization", "Bearer secret-token")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "core_parameters": {"unknown_param": 0.5}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unknown_param_chat.status(), StatusCode::BAD_REQUEST);
+
+    let ok_completions = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/completions")
+                .header("authorization", "Bearer secret-token")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "prompt": "hello",
+                        "core_parameters": {"steering_scale": 0.5}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_completions.status(), StatusCode::OK);
+
+    let bad_completions = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/completions")
+                .header("authorization", "Bearer secret-token")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "prompt": "hello",
+                        "core_parameters": {"steering_scale": 1.5}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_completions.status(), StatusCode::BAD_REQUEST);
+
+    let bad_responses = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/responses")
+                .header("authorization", "Bearer secret-token")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "input": "hello",
+                        "core_parameters": {"unknown_param": 0.1}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_responses.status(), StatusCode::BAD_REQUEST);
+
+    let ok_messages = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/messages")
+                .header("authorization", "Bearer secret-token")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "core_parameters": {"steering_scale": 1.0}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_messages.status(), StatusCode::OK);
+
+    let bad_messages = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/messages")
+                .header("authorization", "Bearer secret-token")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "core_parameters": {"steering_scale": 1.5}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_messages.status(), StatusCode::BAD_REQUEST);
 
     // 10. Gate G7: Permanent `Poisoned` fail-stop -> /health 503, inference 500, metrics poisoned=1!
     engine.inject_fault("synthetic GPU fault injection");

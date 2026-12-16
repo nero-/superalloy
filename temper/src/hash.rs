@@ -13,6 +13,9 @@ pub const HASH_BLOCK_TOKENS: u64 = 64;
 /// Fixed domain separator for `offload_identity`.
 pub const OFFLOAD_IDENTITY_DOMAIN: &[u8] = b"superalloy-prefix-state-v1";
 
+/// Fixed domain separator for core-parameter prefix salting (`#505`).
+pub const CORE_PARAMS_PREFIX_DOMAIN: &[u8] = b"superalloy-core-params-v1";
+
 /// Continuation-state mode domain-separating checkpoints so ordinary-decode checkpoints
 /// never load into speculative runs even when physical layouts match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -97,7 +100,28 @@ pub struct PrefixHistory {
 impl PrefixHistory {
     /// Build a chained BLAKE2b-128 history over `tokens` scoped by `offload_identity`.
     pub fn new(identity: OffloadIdentity, tokens: &[u32]) -> Self {
-        let model_seed = root_seed_digest(identity);
+        Self::from_seed(root_seed_digest(identity), tokens)
+    }
+
+    /// Build a chained BLAKE2b-128 history over `tokens` scoped by `offload_identity` and
+    /// domain-separated by resolved `(name, value)` core parameters that affect prefix state.
+    ///
+    /// When `core_params` is empty, returns the exact same [`PrefixHistory`] as
+    /// [`PrefixHistory::new`].
+    pub fn with_core_parameters(
+        offload_identity: OffloadIdentity,
+        tokens: &[u32],
+        core_params: &[(&str, f32)],
+    ) -> Self {
+        let base_seed = root_seed_digest(offload_identity);
+        if core_params.is_empty() {
+            return Self::from_seed(base_seed, tokens);
+        }
+        let salted_seed = fold_core_params_seed(base_seed, core_params);
+        Self::from_seed(salted_seed, tokens)
+    }
+
+    fn from_seed(model_seed: [u8; 16], tokens: &[u32]) -> Self {
         let num_full_blocks = tokens.len() / (HASH_BLOCK_TOKENS as usize);
         let mut block_digests = Vec::with_capacity(num_full_blocks + 1);
         block_digests.push(model_seed);
@@ -181,6 +205,36 @@ fn root_seed_digest(identity: OffloadIdentity) -> [u8; 16] {
     let mut hasher = Blake2bVar::new(16).expect("BLAKE2b-128 valid");
     hasher.update(b"superalloy-prefix-root-v1");
     hasher.update(&identity.0);
+    let mut out = [0u8; 16];
+    hasher
+        .finalize_variable(&mut out)
+        .expect("BLAKE2b-128 finalize");
+    out
+}
+
+fn fold_core_params_seed(base_seed: [u8; 16], core_params: &[(&str, f32)]) -> [u8; 16] {
+    let mut sorted: Vec<(&str, u32)> = core_params
+        .iter()
+        .map(|&(name, val)| {
+            let bits = if val == 0.0 {
+                0.0f32.to_bits()
+            } else {
+                val.to_bits()
+            };
+            (name, bits)
+        })
+        .collect();
+    sorted.sort_unstable_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut hasher = Blake2bVar::new(16).expect("BLAKE2b-128 valid");
+    hasher.update(CORE_PARAMS_PREFIX_DOMAIN);
+    hasher.update(&base_seed);
+    hasher.update(&(sorted.len() as u64).to_le_bytes());
+    for (name, bits) in sorted {
+        hasher.update(&(name.len() as u64).to_le_bytes());
+        hasher.update(name.as_bytes());
+        hasher.update(&bits.to_le_bytes());
+    }
     let mut out = [0u8; 16];
     hasher
         .finalize_variable(&mut out)

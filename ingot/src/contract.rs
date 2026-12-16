@@ -10,11 +10,12 @@ use blake2::Blake2bVar;
 
 use crate::error::IngotError;
 use crate::proto::{
-    Allocation, ArgBindingTarget, CacheGeometry, ContinuationLayout, DefaultSamplingParameters,
-    DynamicCapacityGroup, FrontendContract, GraphContract, ImageLayoutKind, ImagePreprocessorKind,
-    Initializer, InputIndexing, ProgramKind, ReasoningParserKind, RelocationKind, SamplingFloatRange,
-    SamplingIntRange, ServingContract, StateAccessKind, StorageClass, TensorDType,
-    TensorDescriptor, ToolParserKind, ValueSource, VisionCapacity, VocabContract,
+    Allocation, ArgBindingTarget, CacheGeometry, ContinuationLayout, CoreParameterSpec,
+    DefaultSamplingParameters, DynamicCapacityGroup, FrontendContract, GraphContract,
+    ImageLayoutKind, ImagePreprocessorKind, Initializer, InputIndexing, ProgramKind,
+    ReasoningParserKind, RelocationKind, SamplingFloatRange, SamplingIntRange, ServingContract,
+    StateAccessKind, StorageClass, TensorDType, TensorDescriptor, ToolParserKind, ValueSource,
+    VisionCapacity, VocabContract,
 };
 
 pub const MIN_MODEL_CONTRACT_VERSION: u32 = 1;
@@ -56,6 +57,18 @@ impl PreparedContract {
             allocations,
             initializers,
         }
+    }
+
+    /// Construct and validate a [`PreparedContract`] from a [`ServingContract`], rank
+    /// allocations, and initializers.
+    pub fn from_serving_contract(
+        serving: ServingContract,
+        allocations: Vec<Allocation>,
+        initializers: Vec<Initializer>,
+    ) -> Result<Self, IngotError> {
+        let contract = Self::new(serving, allocations, initializers);
+        contract.validate()?;
+        Ok(contract)
     }
 
     /// Resolve `completion_token_capacity`: absent or `0` resolves to `8`.
@@ -341,6 +354,10 @@ impl PreparedContract {
             validate_tensor_descriptor(td, &alloc_by_id)?;
         }
 
+        // 9b. Validate declared CoreParameterSpecs (unique non-empty names, finite ordered bounds,
+        //     unique parameter_index).
+        let core_param_indices = validate_core_parameters(&s.core_parameters)?;
+
         // 10. Validate graphs & collect request input/state allocation IDs for startup-tuning isolation.
         let mut graph_names: HashSet<&str> = HashSet::new();
         let mut request_input_or_state_allocs: HashSet<u32> = HashSet::new();
@@ -383,6 +400,7 @@ impl PreparedContract {
                 &alloc_by_id,
                 &tensor_ids,
                 &tuning_names,
+                &core_param_indices,
             )?;
             for inp in &graph.inputs {
                 request_input_or_state_allocs.insert(inp.allocation_id);
@@ -990,6 +1008,50 @@ fn validate_tensor_descriptor(
     Ok(())
 }
 
+/// Validate declared [`CoreParameterSpec`] entries: unique non-empty names, finite
+/// `min_value <= default_value <= max_value`, and unique `parameter_index`.
+///
+/// Returns the set of declared `parameter_index` values for `ValueSource::CoreParameter` checks.
+pub fn validate_core_parameters(params: &[CoreParameterSpec]) -> Result<HashSet<u32>, IngotError> {
+    let mut names: HashSet<&str> = HashSet::with_capacity(params.len());
+    let mut indices: HashSet<u32> = HashSet::with_capacity(params.len());
+    for spec in params {
+        if spec.name.is_empty() {
+            return Err(IngotError::ContractValidation(
+                "CoreParameterSpec.name must be non-empty".to_string(),
+            ));
+        }
+        if !names.insert(spec.name.as_str()) {
+            return Err(IngotError::ContractValidation(format!(
+                "duplicate CoreParameterSpec name `{}`",
+                spec.name
+            )));
+        }
+        if !spec.min_value.is_finite()
+            || !spec.default_value.is_finite()
+            || !spec.max_value.is_finite()
+        {
+            return Err(IngotError::ContractValidation(format!(
+                "CoreParameterSpec `{}` min_value/default_value/max_value must be finite",
+                spec.name
+            )));
+        }
+        if spec.min_value > spec.default_value || spec.default_value > spec.max_value {
+            return Err(IngotError::ContractValidation(format!(
+                "CoreParameterSpec `{}` must satisfy min_value ({}) <= default_value ({}) <= max_value ({})",
+                spec.name, spec.min_value, spec.default_value, spec.max_value
+            )));
+        }
+        if !indices.insert(spec.parameter_index) {
+            return Err(IngotError::ContractValidation(format!(
+                "duplicate CoreParameterSpec parameter_index {}",
+                spec.parameter_index
+            )));
+        }
+    }
+    Ok(indices)
+}
+
 fn validate_graph_contract(
     g: &GraphContract,
     embedding_catalog_len: usize,
@@ -997,6 +1059,7 @@ fn validate_graph_contract(
     allocs: &HashMap<u32, &Allocation>,
     tensor_ids: &HashSet<u32>,
     tuning_names: &HashSet<&str>,
+    core_param_indices: &HashSet<u32>,
 ) -> Result<(), IngotError> {
     let kind = ProgramKind::try_from(g.kind).map_err(|_| {
         IngotError::ContractValidation(format!(
@@ -1061,6 +1124,13 @@ fn validate_graph_contract(
             return Err(IngotError::ContractValidation(format!(
                 "graph `{}` input binding has unspecified ValueSource or InputIndexing",
                 g.name
+            )));
+        }
+        if src == ValueSource::CoreParameter && !core_param_indices.contains(&inp.core_parameter_index)
+        {
+            return Err(IngotError::ContractValidation(format!(
+                "graph `{}` CoreParameter binding references undeclared core_parameter_index {}",
+                g.name, inp.core_parameter_index
             )));
         }
     }

@@ -408,6 +408,7 @@ pub enum ValueSource {
     ImageTensor = 20,
     FrameIndex = 21,
     SubmissionSequence = 22,
+    CoreParameter = 43,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration, Serialize)]
@@ -435,6 +436,8 @@ pub struct ValueBinding {
     pub value_offset: i64,
     #[prost(sint64, tag = "6")]
     pub padding: i64,
+    #[prost(uint32, tag = "7")]
+    pub core_parameter_index: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration, Serialize)]
@@ -539,6 +542,22 @@ pub struct EmbeddingTableDesc {
 }
 
 #[derive(Clone, PartialEq, Message, Serialize)]
+pub struct CoreParameterSpec {
+    #[prost(string, tag = "1")]
+    pub name: String,
+    #[prost(float, tag = "2")]
+    pub default_value: f32,
+    #[prost(float, tag = "3")]
+    pub min_value: f32,
+    #[prost(float, tag = "4")]
+    pub max_value: f32,
+    #[prost(bool, tag = "5")]
+    pub affects_prefix_cache: bool,
+    #[prost(uint32, tag = "6")]
+    pub parameter_index: u32,
+}
+
+#[derive(Clone, PartialEq, Message, Serialize)]
 pub struct ServingContract {
     #[prost(string, tag = "1")]
     pub model_id: String,
@@ -587,6 +606,8 @@ pub struct ServingContract {
     pub startup_tuning: Vec<StartupTuningProgram>,
     #[prost(message, repeated, tag = "21")]
     pub tensors: Vec<TensorDescriptor>,
+    #[prost(message, repeated, tag = "22")]
+    pub core_parameters: Vec<CoreParameterSpec>,
 }
 
 // ============================================================================

@@ -13,15 +13,15 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use superalloy_ingot::proto::{
     Allocation, AllocationOffset, ArgBinding, ArgBindingTarget, CacheGeometry, CompletionCursor,
-    ContinuationLayout, CoreBody, DefaultSamplingParameters, DeploymentBody, DynamicCapacityGroup,
-    DynamicSizing, EmbeddingTableDesc, ExecutableKind, FrontendAsset, FrontendContract,
-    GraphContract, ImageLayoutKind, ImagePreprocessorKind, Initializer, InputIndexing, PagePlane,
-    PayloadDescriptor, PayloadRole, PayloadSlice, PayloadUse, ProgramKind, PublisherMetadata,
-    RankBody, ReasoningParser, ReasoningParserKind, RelocationKind, SamplingFloatRange,
-    SamplingIntRange, SamplingRanges, ScalePlaneDescriptor, ServingContract, StartupTuningProgram,
-    StateAccess, StateAccessKind, StateRegion, StorageClass, TensorDType, TensorDescriptor,
-    ToolParser, ToolParserKind, TunedBinding, TypedRelocation, ValueBinding, ValueSource,
-    VisionCapacity, VocabContract,
+    ContinuationLayout, CoreBody, CoreParameterSpec, DefaultSamplingParameters, DeploymentBody,
+    DynamicCapacityGroup, DynamicSizing, EmbeddingTableDesc, ExecutableKind, FrontendAsset,
+    FrontendContract, GraphContract, ImageLayoutKind, ImagePreprocessorKind, Initializer,
+    InputIndexing, PagePlane, PayloadDescriptor, PayloadRole, PayloadSlice, PayloadUse,
+    ProgramKind, PublisherMetadata, RankBody, ReasoningParser, ReasoningParserKind, RelocationKind,
+    SamplingFloatRange, SamplingIntRange, SamplingRanges, ScalePlaneDescriptor, ServingContract,
+    StartupTuningProgram, StateAccess, StateAccessKind, StateRegion, StorageClass, TensorDType,
+    TensorDescriptor, ToolParser, ToolParserKind, TunedBinding, TypedRelocation, ValueBinding,
+    ValueSource, VisionCapacity, VocabContract,
 };
 use superalloy_ingot::{
     build_inspect_report, cache_geometry_fingerprint, encode_executable, key_fingerprint,
@@ -838,6 +838,7 @@ fn parse_contract_and_rank(
     let graphs = parse_vec_opt(obj, "graphs", parse_graph)?;
     let startup_tuning = parse_vec_opt(obj, "startup_tuning", parse_startup_tuning)?;
     let tensors = parse_vec_opt(obj, "tensors", parse_tensor_descriptor)?;
+    let core_parameters = parse_vec_opt(obj, "core_parameters", parse_core_parameter)?;
 
     // Parse allocations (if supplied) or synthesize canonical allocations from payloads + cache geometry.
     let mut allocations = Vec::new();
@@ -1008,6 +1009,7 @@ fn parse_contract_and_rank(
         graphs,
         startup_tuning,
         tensors,
+        core_parameters,
     };
 
     Ok((serving, allocations, initializers, meta))
@@ -1492,6 +1494,98 @@ fn parse_arg_binding(obj: &serde_json::Map<String, Value>) -> Result<ArgBinding,
     Ok(ArgBinding { slot, target })
 }
 
+fn parse_value_source(val: &Value) -> Result<i32, CrucibleError> {
+    if let Some(n) = val.as_i64() {
+        return Ok(n as i32);
+    }
+    if let Some(s) = val.as_str() {
+        let norm = s.trim().to_ascii_lowercase();
+        let stripped = norm.strip_prefix("value_source_").unwrap_or(&norm);
+        let src = match stripped {
+            "unspecified" => ValueSource::Unspecified,
+            "constant" => ValueSource::Constant,
+            "request_slot" => ValueSource::RequestSlot,
+            "request_generation" => ValueSource::RequestGeneration,
+            "live_rows" => ValueSource::LiveRows,
+            "query_length" => ValueSource::QueryLength,
+            "sample_enabled" => ValueSource::SampleEnabled,
+            "prompt_token" => ValueSource::PromptToken,
+            "pending_token" => ValueSource::PendingToken,
+            "prompt_position" => ValueSource::PromptPosition,
+            "page_table" => ValueSource::PageTable,
+            "live_state_rows" => ValueSource::LiveStateRows,
+            "prefix_state_row" => ValueSource::PrefixStateRow,
+            "snapshot_state_row" => ValueSource::SnapshotStateRow,
+            "consumed_tokens" => ValueSource::ConsumedTokens,
+            "prefill_row" => ValueSource::PrefillRow,
+            "sampling_seed" => ValueSource::SamplingSeed,
+            "sampling_parameters" => ValueSource::SamplingParameters,
+            "grammar_mask" => ValueSource::GrammarMask,
+            "speculative_prefix_limit" => ValueSource::SpeculativePrefixLimit,
+            "image_tensor" => ValueSource::ImageTensor,
+            "frame_index" => ValueSource::FrameIndex,
+            "submission_sequence" => ValueSource::SubmissionSequence,
+            "core_parameter" => ValueSource::CoreParameter,
+            other => {
+                return Err(CrucibleError::Contract(format!(
+                    "unknown ValueSource `{other}`"
+                )))
+            }
+        };
+        return Ok(src as i32);
+    }
+    Err(CrucibleError::Contract("invalid ValueSource".to_string()))
+}
+
+fn parse_input_indexing(val: &Value) -> Result<i32, CrucibleError> {
+    if let Some(n) = val.as_i64() {
+        return Ok(n as i32);
+    }
+    if let Some(s) = val.as_str() {
+        let norm = s.trim().to_ascii_lowercase();
+        let stripped = norm.strip_prefix("input_indexing_").unwrap_or(&norm);
+        let idx = match stripped {
+            "unspecified" => InputIndexing::Unspecified,
+            "scalar" => InputIndexing::Scalar,
+            "submission_row" => InputIndexing::SubmissionRow,
+            "request_row" => InputIndexing::RequestRow,
+            "packed_token" => InputIndexing::PackedToken,
+            "active_row" => InputIndexing::ActiveRow,
+            other => {
+                return Err(CrucibleError::Contract(format!(
+                    "unknown InputIndexing `{other}`"
+                )))
+            }
+        };
+        return Ok(idx as i32);
+    }
+    Err(CrucibleError::Contract("invalid InputIndexing".to_string()))
+}
+
+fn parse_core_parameter(
+    obj: &serde_json::Map<String, Value>,
+) -> Result<CoreParameterSpec, CrucibleError> {
+    let name = req_str(obj, "name")?;
+    let default_value = opt_f32(obj, "default_value")?.unwrap_or(0.0);
+    let min_value = opt_f32(obj, "min_value")?.unwrap_or(0.0);
+    let max_value = opt_f32(obj, "max_value")?.unwrap_or(1.0);
+    let affects_prefix_cache = match obj.get("affects_prefix_cache") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| {
+            CrucibleError::Contract("field `affects_prefix_cache` must be bool".to_string())
+        })?,
+    };
+    let parameter_index = opt_u64(obj, "parameter_index")?.unwrap_or(0) as u32;
+    Ok(CoreParameterSpec {
+        name,
+        default_value,
+        min_value,
+        max_value,
+        affects_prefix_cache,
+        parameter_index,
+    })
+}
+
 fn parse_graph(obj: &serde_json::Map<String, Value>) -> Result<GraphContract, CrucibleError> {
     let kind = obj
         .get("kind")
@@ -1499,13 +1593,22 @@ fn parse_graph(obj: &serde_json::Map<String, Value>) -> Result<GraphContract, Cr
         .and_then(parse_program_kind)?;
 
     let inputs = parse_vec_opt(obj, "inputs", |i| {
+        let source = match i.get("source") {
+            None | Some(Value::Null) => ValueSource::Unspecified as i32,
+            Some(v) => parse_value_source(v)?,
+        };
+        let indexing = match i.get("indexing") {
+            None | Some(Value::Null) => InputIndexing::Unspecified as i32,
+            Some(v) => parse_input_indexing(v)?,
+        };
         Ok(ValueBinding {
             allocation_id: req_u64(i, "allocation_id")? as u32,
             byte_offset: opt_u64(i, "byte_offset")?.unwrap_or(0),
-            source: opt_i64(i, "source")?.unwrap_or(ValueSource::Unspecified as i64) as i32,
-            indexing: opt_i64(i, "indexing")?.unwrap_or(InputIndexing::Unspecified as i64) as i32,
+            source,
+            indexing,
             value_offset: opt_i64(i, "value_offset")?.unwrap_or(0),
             padding: opt_i64(i, "padding")?.unwrap_or(0),
+            core_parameter_index: opt_u64(i, "core_parameter_index")?.unwrap_or(0) as u32,
         })
     })?;
 

@@ -11,6 +11,7 @@
 //! - `POST /v1/responses` (JSON + SSE) & `GET /v1/responses` (WebSocket `#899`)
 //! - `POST /v1/messages` & `POST /v1/messages/count_tokens`
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -323,6 +324,8 @@ struct ChatCompletionsRequest {
     return_token_ids: bool,
     #[serde(default)]
     return_token_timestamps: bool,
+    #[serde(default)]
+    core_parameters: Option<BTreeMap<String, f32>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -392,6 +395,10 @@ async fn chat_completions_handler(
         Ok(s) => s,
         Err(e) => return error_response(e),
     };
+    let core_parameters = match engine.resolve_core_parameters(req.core_parameters.as_ref()) {
+        Ok(cp) => cp,
+        Err(e) => return error_response(e),
+    };
     let rendered = match engine.chat_template.render_with_cuts(
         &req.messages,
         req.tools.as_ref(),
@@ -425,6 +432,7 @@ async fn chat_completions_handler(
         prompt_tokens: rendered.tokens,
         max_output_tokens: max_output,
         sampling,
+        core_parameters,
         seed: req.seed.unwrap_or(42),
         verbatim: false,
         stops,
@@ -713,6 +721,8 @@ struct CompletionsRequest {
     stop: Option<StopField>,
     #[serde(default)]
     return_token_ids: bool,
+    #[serde(default)]
+    core_parameters: Option<BTreeMap<String, f32>>,
 }
 
 async fn completions_handler(
@@ -735,6 +745,10 @@ async fn completions_handler(
         Ok(s) => s,
         Err(e) => return error_response(e),
     };
+    let core_parameters = match engine.resolve_core_parameters(req.core_parameters.as_ref()) {
+        Ok(cp) => cp,
+        Err(e) => return error_response(e),
+    };
     let stops = match StopConfig::new(vec![], req.stop.map(StopField::into_vec).unwrap_or_default())
     {
         Ok(s) => s,
@@ -746,6 +760,7 @@ async fn completions_handler(
         prompt_tokens: tokens,
         max_output_tokens: req.max_tokens.unwrap_or(128).max(1),
         sampling,
+        core_parameters,
         seed: req.seed.unwrap_or(42),
         verbatim: true,
         stops,
@@ -888,6 +903,8 @@ struct ResponsesRequest {
     temperature: Option<f32>,
     #[serde(default)]
     text: Option<Value>,
+    #[serde(default)]
+    core_parameters: Option<BTreeMap<String, f32>>,
 }
 
 fn input_value_to_messages(input: &Value) -> Vec<ChatMessage> {
@@ -944,6 +961,10 @@ async fn responses_http_handler(
         Ok(s) => s,
         Err(e) => return error_response(e),
     };
+    let core_parameters = match engine.resolve_core_parameters(req.core_parameters.as_ref()) {
+        Ok(cp) => cp,
+        Err(e) => return error_response(e),
+    };
     let msgs = input_value_to_messages(&req.input);
     let rendered = match engine
         .chat_template
@@ -970,6 +991,7 @@ async fn responses_http_handler(
         prompt_tokens: rendered.tokens,
         max_output_tokens: req.max_output_tokens.unwrap_or(256).max(1),
         sampling,
+        core_parameters,
         seed: 42,
         verbatim: false,
         stops: StopConfig::default(),
@@ -1158,6 +1180,35 @@ async fn handle_responses_websocket(mut socket: WebSocket, engine: EngineHandle)
                 continue;
             }
         };
+        let requested_cp: Option<BTreeMap<String, f32>> = match payload.get("core_parameters") {
+            None | Some(Value::Null) => None,
+            Some(v) => match serde_json::from_value(v.clone()) {
+                Ok(m) => Some(m),
+                Err(e) => {
+                    let _ = socket
+                        .send(WsMessage::Text(
+                            json!({"type": "error", "message": format!("invalid core_parameters: {e}")})
+                                .to_string()
+                                .into(),
+                        ))
+                        .await;
+                    continue;
+                }
+            },
+        };
+        let core_parameters = match engine.resolve_core_parameters(requested_cp.as_ref()) {
+            Ok(cp) => cp,
+            Err(e) => {
+                let _ = socket
+                    .send(WsMessage::Text(
+                        json!({"type": "error", "message": e.to_string()})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await;
+                continue;
+            }
+        };
         let msgs = input_value_to_messages(&input);
         let rendered = match engine
             .chat_template
@@ -1183,6 +1234,7 @@ async fn handle_responses_websocket(mut socket: WebSocket, engine: EngineHandle)
             prompt_tokens: rendered.tokens,
             max_output_tokens: max_out.max(1),
             sampling,
+            core_parameters,
             seed: 42,
             verbatim: false,
             stops: StopConfig::default(),
@@ -1305,6 +1357,8 @@ struct AnthropicMessagesRequest {
     top_p: Option<f32>,
     #[serde(default)]
     stop_sequences: Option<Vec<String>>,
+    #[serde(default)]
+    core_parameters: Option<BTreeMap<String, f32>>,
 }
 
 fn anthropic_to_chat_messages(
@@ -1382,6 +1436,10 @@ async fn messages_handler(
         Ok(s) => s,
         Err(e) => return error_response(e),
     };
+    let core_parameters = match engine.resolve_core_parameters(req.core_parameters.as_ref()) {
+        Ok(cp) => cp,
+        Err(e) => return error_response(e),
+    };
     let stops = match StopConfig::new(vec![], req.stop_sequences.unwrap_or_default()) {
         Ok(s) => s,
         Err(e) => return error_response(e),
@@ -1399,6 +1457,7 @@ async fn messages_handler(
         prompt_tokens: rendered.tokens,
         max_output_tokens: req.max_tokens.unwrap_or(256).max(1),
         sampling,
+        core_parameters,
         seed: 42,
         verbatim: false,
         stops,

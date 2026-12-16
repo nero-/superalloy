@@ -10,8 +10,9 @@ use std::ptr;
 
 use superalloy_flux::{align_up, PAGE_SIZE_BYTES};
 use superalloy_ingot::proto::{
-    Allocation, DynamicCapacityGroup, ExecutableKind, GraphContract, ProgramKind, RelocationKind,
-    ServingContract, StorageClass, TensorDType, TensorDescriptor, ValueSource,
+    Allocation, CoreParameterSpec, DynamicCapacityGroup, ExecutableKind, GraphContract,
+    ProgramKind, RelocationKind, ServingContract, StorageClass, TensorDType, TensorDescriptor,
+    ValueSource,
 };
 use superalloy_ingot::{
     materialize_allocation, AuthorizedCore, PreparedContract, VerifiedBlobCache, INGOT_ALIGNMENT,
@@ -495,8 +496,16 @@ impl NativeModel {
         })
     }
 
+    pub fn contract(&self) -> &PreparedContract {
+        &self.contract
+    }
+
     pub fn serving_contract(&self) -> &ServingContract {
         &self.contract.serving
+    }
+
+    pub fn core_parameters(&self) -> &[CoreParameterSpec] {
+        &self.contract.serving.core_parameters
     }
 
     pub fn programs(&self) -> &[PreparedProgram] {

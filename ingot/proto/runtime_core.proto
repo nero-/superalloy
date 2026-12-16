@@ -266,6 +266,7 @@ enum ValueSource {
   VALUE_SOURCE_IMAGE_TENSOR = 20;
   VALUE_SOURCE_FRAME_INDEX = 21;
   VALUE_SOURCE_SUBMISSION_SEQUENCE = 22;
+  VALUE_SOURCE_CORE_PARAMETER = 43;
 }
 
 enum InputIndexing {
@@ -284,6 +285,7 @@ message ValueBinding {
   InputIndexing indexing = 4;
   sint64 value_offset = 5;
   sint64 padding = 6;
+  uint32 core_parameter_index = 7;
 }
 
 enum StateAccessKind {
@@ -345,6 +347,15 @@ message EmbeddingTableDesc {
   uint32 scale_block = 5;
 }
 
+message CoreParameterSpec {
+  string name = 1;
+  float default_value = 2;
+  float min_value = 3;
+  float max_value = 4;
+  bool affects_prefix_cache = 5;
+  uint32 parameter_index = 6;
+}
+
 message ServingContract {
   string model_id = 1;
   string identity = 2;
@@ -367,4 +378,5 @@ message ServingContract {
   repeated GraphContract graphs = 19;
   repeated StartupTuningProgram startup_tuning = 20;
   repeated TensorDescriptor tensors = 21;
+  repeated CoreParameterSpec core_parameters = 22;
 }

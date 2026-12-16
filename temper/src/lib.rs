@@ -23,7 +23,7 @@ pub use disk::{
 pub use error::TemperError;
 pub use hash::{
     CacheGeometry, OffloadIdentity, PagePlaneSpec, PrefixHistory, PrefixKey, StateMode,
-    HASH_BLOCK_TOKENS, OFFLOAD_IDENTITY_DOMAIN,
+    CORE_PARAMS_PREFIX_DOMAIN, HASH_BLOCK_TOKENS, OFFLOAD_IDENTITY_DOMAIN,
 };
 pub use record::{
     blake2b_128, read_compact_catalog, read_record_header, read_record_verified,
@@ -116,6 +116,55 @@ mod tests {
         g2.planes.reverse();
         assert_eq!(g1.layout_fingerprint(), g2.layout_fingerprint());
         assert_ne!(g1.layout_fingerprint(), sample_geometry(128).layout_fingerprint());
+    }
+
+    #[test]
+    fn prefix_history_core_parameters_salting_canonicalization_and_order_invariance() {
+        let id = OffloadIdentity::derive("org/test-model", StateMode::Ordinary);
+        let tokens: Vec<u32> = (0..256).map(|i| i * 5 + 1).collect();
+
+        // 1. Empty core_params is bit-exact identical to PrefixHistory::new().
+        let h_base = PrefixHistory::new(id, &tokens);
+        let h_empty = PrefixHistory::with_core_parameters(id, &tokens, &[]);
+        assert_eq!(h_base.root_bucket_digest(), h_empty.root_bucket_digest());
+        for c in [0u64, 32, 64, 128, 192, 256] {
+            assert_eq!(h_base.key_at(c), h_empty.key_at(c));
+            assert_eq!(h_base.bucket_digest_at(c), h_empty.bucket_digest_at(c));
+        }
+
+        // 2. Distinct values (0.0 vs 1.0) produce strictly distinct keys at every offset.
+        let h_zero = PrefixHistory::with_core_parameters(id, &tokens, &[("steering_scale", 0.0)]);
+        let h_one = PrefixHistory::with_core_parameters(id, &tokens, &[("steering_scale", 1.0)]);
+        assert_ne!(h_zero.root_bucket_digest(), h_one.root_bucket_digest());
+        assert_ne!(h_zero.root_bucket_digest(), h_base.root_bucket_digest());
+        for c in [0u64, 64, 128, 256] {
+            assert_ne!(h_zero.key_at(c), h_one.key_at(c));
+            assert_ne!(h_zero.bucket_digest_at(c), h_one.bucket_digest_at(c));
+        }
+
+        // 3. Signed zero canonicalization: -0.0f32 == +0.0f32.
+        let h_neg_zero =
+            PrefixHistory::with_core_parameters(id, &tokens, &[("steering_scale", -0.0f32)]);
+        assert_eq!(h_zero.root_bucket_digest(), h_neg_zero.root_bucket_digest());
+        for c in [0u64, 64, 128, 256] {
+            assert_eq!(h_zero.key_at(c), h_neg_zero.key_at(c));
+        }
+
+        // 4. Parameter order invariance: [("alpha", 0.5), ("steering_scale", 1.0)] == reversed.
+        let h_ab = PrefixHistory::with_core_parameters(
+            id,
+            &tokens,
+            &[("alpha", 0.5), ("steering_scale", 1.0)],
+        );
+        let h_ba = PrefixHistory::with_core_parameters(
+            id,
+            &tokens,
+            &[("steering_scale", 1.0), ("alpha", 0.5)],
+        );
+        assert_eq!(h_ab.root_bucket_digest(), h_ba.root_bucket_digest());
+        for c in [0u64, 64, 128, 256] {
+            assert_eq!(h_ab.key_at(c), h_ba.key_at(c));
+        }
     }
 
     #[test]

@@ -15,7 +15,7 @@ pub mod utility;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::Duration;
 
-use superalloy_ingot::proto::{GraphContract, ProgramKind};
+use superalloy_ingot::proto::{CoreParameterSpec, GraphContract, ProgramKind};
 use superalloy_ingot::ResolvedSamplingRequest;
 use superalloy_temper::{
     CheckpointId, CheckpointPayload, Fence, HostHit, HostStore, OffloadIdentity, PageId,
@@ -51,6 +51,7 @@ pub struct SchedulerRequest {
     pub max_output_tokens: usize,
     pub seed: u64,
     pub sampling: Option<ResolvedSamplingRequest>,
+    pub core_parameters: Vec<(String, f32)>,
     pub constrained: bool,
     pub has_host_stops: bool,
     pub arrival_ns: u64,
@@ -68,6 +69,8 @@ pub struct ActiveRequestStageView {
     pub top_p: f32,
     pub top_k: u32,
     pub seed: u64,
+    /// Resolved per-request core parameter values indexed by `CoreParameterSpec.parameter_index`.
+    pub core_parameters: Vec<f32>,
 }
 
 /// Per-request completed token burst emitted by [`UsefulWorkScheduler::complete`].
@@ -98,6 +101,7 @@ struct ResidentRequest {
     max_output_tokens: usize,
     seed: u64,
     sampling: Option<ResolvedSamplingRequest>,
+    core_parameters: Vec<(String, f32)>,
     consumed_tokens: usize,
     constrained: bool,
     has_host_stops: bool,
@@ -154,6 +158,7 @@ pub struct UsefulWorkScheduler {
     pub wait_budget: WaitBudgetPolicy,
     host_store: Option<Box<dyn HostStore>>,
     offload_identity: OffloadIdentity,
+    core_parameter_specs: Vec<CoreParameterSpec>,
     catalog: Vec<CatalogProgram>,
     max_active: usize,
     max_sequence_tokens: usize,
@@ -240,6 +245,7 @@ impl UsefulWorkScheduler {
             wait_budget: WaitBudgetPolicy::default(),
             host_store,
             offload_identity,
+            core_parameter_specs: Vec::new(),
             catalog,
             max_active,
             max_sequence_tokens,
@@ -264,6 +270,80 @@ impl UsefulWorkScheduler {
 
     pub fn offload_identity(&self) -> OffloadIdentity {
         self.offload_identity
+    }
+
+    /// Attach declared [`CoreParameterSpec`] metadata from `ServingContract` so prefix hashing
+    /// honors `affects_prefix_cache` and stage views index values by `parameter_index`.
+    pub fn with_core_parameter_specs(mut self, specs: Vec<CoreParameterSpec>) -> Self {
+        self.core_parameter_specs = specs;
+        self
+    }
+
+    pub fn set_core_parameter_specs(&mut self, specs: Vec<CoreParameterSpec>) {
+        self.core_parameter_specs = specs;
+    }
+
+    pub fn core_parameter_specs(&self) -> &[CoreParameterSpec] {
+        &self.core_parameter_specs
+    }
+
+    /// Compute the [`PrefixHistory`] for `(tokens, core_parameters)`, salting only by
+    /// parameters where `affects_prefix_cache == true` (or all provided parameters when no
+    /// specs are registered).
+    pub fn prefix_history_for(
+        &self,
+        tokens: &[u32],
+        core_parameters: &[(String, f32)],
+    ) -> PrefixHistory {
+        let prefix_params = self.prefix_cache_core_params(core_parameters);
+        PrefixHistory::with_core_parameters(self.offload_identity, tokens, &prefix_params)
+    }
+
+    fn prefix_cache_core_params<'a>(
+        &'a self,
+        req_params: &'a [(String, f32)],
+    ) -> Vec<(&'a str, f32)> {
+        if self.core_parameter_specs.is_empty() {
+            return req_params
+                .iter()
+                .map(|(name, val)| (name.as_str(), *val))
+                .collect();
+        }
+        let mut out = Vec::new();
+        for spec in &self.core_parameter_specs {
+            if !spec.affects_prefix_cache {
+                continue;
+            }
+            let val = req_params
+                .iter()
+                .find(|(n, _)| n == &spec.name)
+                .map(|(_, v)| *v)
+                .unwrap_or(spec.default_value);
+            out.push((spec.name.as_str(), val));
+        }
+        out
+    }
+
+    fn stage_core_parameters(&self, req_params: &[(String, f32)]) -> Vec<f32> {
+        if self.core_parameter_specs.is_empty() {
+            return req_params.iter().map(|(_, v)| *v).collect();
+        }
+        let len = self
+            .core_parameter_specs
+            .iter()
+            .map(|s| s.parameter_index as usize + 1)
+            .max()
+            .unwrap_or(0);
+        let mut values = vec![0.0f32; len];
+        for spec in &self.core_parameter_specs {
+            let val = req_params
+                .iter()
+                .find(|(n, _)| n == &spec.name)
+                .map(|(_, v)| *v)
+                .unwrap_or(spec.default_value);
+            values[spec.parameter_index as usize] = val;
+        }
+        values
     }
 
     pub fn active_count(&self) -> usize {
@@ -442,7 +522,10 @@ impl UsefulWorkScheduler {
             }
 
             let prompt_len = self.waiting[idx].req.prompt_tokens.len();
-            let history = PrefixHistory::new(self.offload_identity, &self.waiting[idx].req.prompt_tokens);
+            let history = self.prefix_history_for(
+                &self.waiting[idx].req.prompt_tokens,
+                &self.waiting[idx].req.core_parameters,
+            );
 
             // 1. Check UMA GPU prefix checkpoint tree first.
             let gpu_match = self.prefix_tree.lookup(&history);
@@ -524,6 +607,7 @@ impl UsefulWorkScheduler {
                 max_output_tokens: waiting_item.req.max_output_tokens,
                 seed: waiting_item.req.seed,
                 sampling: waiting_item.req.sampling,
+                core_parameters: waiting_item.req.core_parameters,
                 consumed_tokens: resident_consumed as usize,
                 constrained: waiting_item.req.constrained,
                 has_host_stops: waiting_item.req.has_host_stops,
@@ -697,6 +781,7 @@ impl UsefulWorkScheduler {
                 max_output_tokens: remaining_budget.max(1),
                 seed: derived_seed,
                 sampling: r.sampling,
+                core_parameters: r.core_parameters,
                 constrained: r.constrained,
                 has_host_stops: r.has_host_stops,
                 arrival_ns: self.now_ns,
@@ -1131,6 +1216,37 @@ impl UsefulWorkScheduler {
         false
     }
 
+    /// Publish a resident GPU prefix checkpoint into `prefix_tree` keyed by
+    /// `PrefixHistory::with_core_parameters` (salted by `affects_prefix_cache` parameters).
+    pub fn publish_checkpoint(
+        &mut self,
+        parent: Option<CheckpointId>,
+        tokens: &[u32],
+        core_parameters: &[(String, f32)],
+        tail_pages: Vec<PageId>,
+        snapshot: SnapshotId,
+        role: RetentionRole,
+    ) -> Result<CheckpointId, ForgeError> {
+        let hist = self.prefix_history_for(tokens, core_parameters);
+        let consumed = tokens.len() as u64;
+        let key = hist.key_at(consumed).ok_or_else(|| {
+            ForgeError::Contract("prefix history key out of bounds".to_string())
+        })?;
+        let bucket_digest = hist.bucket_digest_at(consumed).ok_or_else(|| {
+            ForgeError::Contract("prefix history bucket digest out of bounds".to_string())
+        })?;
+        let cid = self.prefix_tree.publish(
+            parent,
+            key,
+            bucket_digest,
+            tail_pages,
+            snapshot,
+            role,
+            Fence(self.last_completed_fence),
+        )?;
+        Ok(cid)
+    }
+
     /// Offer an immutable GPU prefix checkpoint to `temper`'s NVMe `HostStore` (background spill).
     pub fn offer_checkpoint_to_host(
         &mut self,
@@ -1138,10 +1254,22 @@ impl UsefulWorkScheduler {
         full_pages: Vec<Vec<u8>>,
         row: Vec<u8>,
     ) -> Result<bool, ForgeError> {
-        let Some(store) = self.host_store.as_mut() else {
+        self.offer_checkpoint_to_host_with_core_parameters(tokens, &[], full_pages, row)
+    }
+
+    /// Offer an immutable GPU prefix checkpoint with explicit `core_parameters` salting to
+    /// `temper`'s NVMe `HostStore`.
+    pub fn offer_checkpoint_to_host_with_core_parameters(
+        &mut self,
+        tokens: &[u32],
+        core_parameters: &[(String, f32)],
+        full_pages: Vec<Vec<u8>>,
+        row: Vec<u8>,
+    ) -> Result<bool, ForgeError> {
+        if self.host_store.is_none() {
             return Ok(false);
-        };
-        let hist = PrefixHistory::new(self.offload_identity, tokens);
+        }
+        let hist = self.prefix_history_for(tokens, core_parameters);
         let consumed = (tokens.len() / self.page_tokens) * self.page_tokens;
         if consumed == 0 {
             return Ok(false);
@@ -1150,6 +1278,9 @@ impl UsefulWorkScheduler {
             return Ok(false);
         };
         let Some(bucket_digest) = hist.bucket_digest_at(consumed as u64) else {
+            return Ok(false);
+        };
+        let Some(store) = self.host_store.as_mut() else {
             return Ok(false);
         };
         let outcome = store.store(StoreOffer {
@@ -1212,6 +1343,7 @@ impl UsefulWorkScheduler {
             top_p,
             top_k,
             seed: r.seed,
+            core_parameters: self.stage_core_parameters(&r.core_parameters),
         })
     }
 

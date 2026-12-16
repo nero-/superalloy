@@ -1,0 +1,112 @@
+{
+  "arm": "bf16",
+  "canonical_35b_a3b_residency": {
+    "mxfp4": {
+      "fits_m5pro_40gib": true,
+      "fits_ssd_22gib": true,
+      "fits_uma_33gib": true,
+      "kv_4o6_128k_gib": 0.7812,
+      "kv_4o6_256k_gib": 1.5625,
+      "kv_4o6_kib_per_tok": 6.25,
+      "ssd_ple_core_gib": 19.985,
+      "ssd_ple_total_serving_gib": 20.661,
+      "uma_ple_total_serving_gib": 30.735
+    },
+    "nvfp4": {
+      "fits_m5pro_40gib": true,
+      "fits_ssd_22gib": true,
+      "fits_uma_33gib": true,
+      "kv_4o6_128k_gib": 0.7812,
+      "kv_4o6_256k_gib": 1.5625,
+      "kv_4o6_kib_per_tok": 6.25,
+      "ssd_ple_core_gib": 21.004,
+      "ssd_ple_total_serving_gib": 21.68,
+      "uma_ple_total_serving_gib": 32.35
+    },
+    "pqa8": {
+      "fits_m5pro_40gib": true,
+      "fits_ssd_22gib": true,
+      "fits_uma_33gib": true,
+      "kv_4o6_128k_gib": 0.7812,
+      "kv_4o6_256k_gib": 1.5625,
+      "kv_4o6_kib_per_tok": 6.25,
+      "ssd_ple_core_gib": 20.923,
+      "ssd_ple_total_serving_gib": 21.599,
+      "uma_ple_total_serving_gib": 32.268
+    }
+  },
+  "gates": {
+    "all_passed": true,
+    "canonical_35b_residency_pass": true,
+    "needle_retrieval_pass": true,
+    "poison_and_null_row_pass": true,
+    "s0_bit_exact_identity_pass": true,
+    "s1_parity_vs_fp64_pass": true
+  },
+  "kv_precision": "4o6",
+  "metal4_gpu": {
+    "alignment_bytes": 16384,
+    "crucible_accepted_value_source_43": true,
+    "decode_c1_benchmark": {
+      "decode_overhead_pct": -41.351,
+      "steered_s0_median_us": 191.792,
+      "steered_s1_median_us": 184.917,
+      "unsteered_median_us": 315.292
+    },
+    "executed": true,
+    "export_seconds": 1.102,
+    "fused_steer_epilogue": {
+      "chain_len": 16,
+      "delta_per_layer_us": -0.081,
+      "fused_chain_median_us": 4.708,
+      "layer_idx": 0,
+      "s0_bit_exact": true,
+      "s0_max_abs_diff": 0.0,
+      "s1_max_abs_diff_vs_fp64": 0.0,
+      "standalone_s1_max_abs_diff_vs_fp64": 0.001805,
+      "unsteered_chain_median_us": 6.0
+    },
+    "ingot_verified": true,
+    "null_row_zero": true,
+    "poison_bit_exact": true,
+    "poison_max_diff": 0.0,
+    "s0_bit_exact": true,
+    "s0_max_abs_delta_logit": 0.0,
+    "s1_full_model_max_err_vs_fp64": 0.013986,
+    "s1_full_model_mean_err_vs_fp64": 0.001987,
+    "s1_max_abs_err_vs_fp64": 0.001987,
+    "s1_steer_effect_max_delta": 0.075579,
+    "value_source_core_parameter": 43
+  },
+  "milestone": "M2-Week4-Rung2",
+  "model_id": "Qwen/Qwen4-35B-A3B-synthetic-smoke",
+  "needle_retrieval": {
+    "combined_accuracy": 1.0,
+    "gdn_fp32_accuracy": 1.0,
+    "gdn_mean_cosine": 1.0,
+    "head_dim": 256,
+    "num_trials": 20,
+    "passed": true,
+    "qsa_4o6kv_accuracy": 1.0,
+    "qsa_mean_cosine": 0.99614,
+    "seq_len": 192
+  },
+  "reference_verification": {
+    "s0_max_abs_delta_logit": 0.0,
+    "s1_steer_effect_max_delta": 0.072993
+  },
+  "schema_version": 1,
+  "sidecar": {
+    "format": "jmni-cortex-duo-steering-sidecar",
+    "steered_layers": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "strength_sample": 4.150000095367432,
+    "value_source_core_parameter": 43
+  },
+  "synthetic_smoke": true,
+  "timestamp_utc": "2026-12-16T22:38:49.652153+00:00"
+}

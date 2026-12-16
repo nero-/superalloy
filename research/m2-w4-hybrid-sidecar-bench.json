@@ -1,0 +1,50 @@
+{
+  "benchmark": "w4_hybrid_sidecar_bench",
+  "mode": "full",
+  "device": {
+    "name": "Apple M5 Pro",
+    "supports_metal4": true,
+    "supports_apple10_nax": true,
+    "recommended_max_working_set_bytes": 55662788608,
+    "timestamp_frequency_hz": 24000000
+  },
+  "warmup": 5,
+  "iters": 20,
+  "uma_roofline_gbps": 297.900,
+  "qwen4_duo_sidecar_summary": {
+    "layers": 37,
+    "hidden_size": 2048,
+    "baseline_37l_us": 22.521,
+    "unfused_s1_37l_us": 534.479,
+    "fused_s0_37l_us": 21.333,
+    "fused_s1_37l_us": 27.938,
+    "unfused_overhead_us": 511.958,
+    "fused_s0_overhead_us": -1.187,
+    "fused_s1_overhead_us": 5.417,
+    "fused_s1_pct_of_81toks_step": 0.044,
+    "target_pct": 0.500,
+    "under_0_5_pct_target": true
+  },
+  "summary_peaks": {
+    "gdn_decode_fp32_gbps": 156.377,
+    "qsa_decode_4o6_d256_gbps": 30.303
+  },
+  "rows": [
+    {"kind":"sidecar_baseline","kernel":"residual_rmsnorm_bf16","detail":"37L_no_steering","M":1,"H":2048,"seq_len":0,"top_k_pages":0,"layers":37,"median_us":22.521,"per_layer_us":0.609,"eff_gbps":40.376,"pct_uma_roofline":0.000,"bytes_moved":909312},
+    {"kind":"sidecar_standalone","kernel":"subspace_steer_bf16","detail":"37L_qwen_rank2_s1","M":1,"H":2048,"seq_len":0,"top_k_pages":0,"layers":37,"median_us":23.021,"per_layer_us":0.622,"eff_gbps":39.500,"pct_uma_roofline":0.000,"bytes_moved":909312},
+    {"kind":"sidecar_unfused","kernel":"subspace_steer+residual_rmsnorm","detail":"37L_qwen_rank2_s1","M":1,"H":2048,"seq_len":0,"top_k_pages":0,"layers":37,"median_us":534.479,"per_layer_us":14.445,"eff_gbps":3.403,"pct_uma_roofline":0.000,"bytes_moved":1818624},
+    {"kind":"sidecar_fused_s0","kernel":"subspace_steer_residual_rmsnorm_bf16","detail":"37L_qwen_rank2_s0","M":1,"H":2048,"seq_len":0,"top_k_pages":0,"layers":37,"median_us":21.333,"per_layer_us":0.577,"eff_gbps":42.624,"pct_uma_roofline":0.000,"bytes_moved":909312},
+    {"kind":"sidecar_fused_s1","kernel":"subspace_steer_residual_rmsnorm_bf16","detail":"37L_qwen_rank2_s1","M":1,"H":2048,"seq_len":0,"top_k_pages":0,"layers":37,"median_us":27.938,"per_layer_us":0.755,"eff_gbps":54.247,"pct_uma_roofline":0.000,"bytes_moved":1515520},
+    {"kind":"sidecar_baseline","kernel":"residual_rmsnorm_bf16","detail":"37L_no_steering","M":4,"H":2048,"seq_len":0,"top_k_pages":0,"layers":37,"median_us":32.729,"per_layer_us":0.885,"eff_gbps":83.349,"pct_uma_roofline":0.000,"bytes_moved":2727936},
+    {"kind":"sidecar_standalone","kernel":"subspace_steer_bf16","detail":"37L_qwen_rank2_s1","M":4,"H":2048,"seq_len":0,"top_k_pages":0,"layers":37,"median_us":35.062,"per_layer_us":0.948,"eff_gbps":51.868,"pct_uma_roofline":0.000,"bytes_moved":1818624},
+    {"kind":"sidecar_unfused","kernel":"subspace_steer+residual_rmsnorm","detail":"37L_qwen_rank2_s1","M":4,"H":2048,"seq_len":0,"top_k_pages":0,"layers":37,"median_us":429.521,"per_layer_us":11.609,"eff_gbps":10.585,"pct_uma_roofline":0.000,"bytes_moved":4546560},
+    {"kind":"sidecar_fused_s0","kernel":"subspace_steer_residual_rmsnorm_bf16","detail":"37L_qwen_rank2_s0","M":4,"H":2048,"seq_len":0,"top_k_pages":0,"layers":37,"median_us":32.771,"per_layer_us":0.886,"eff_gbps":83.243,"pct_uma_roofline":0.000,"bytes_moved":2727936},
+    {"kind":"sidecar_fused_s1","kernel":"subspace_steer_residual_rmsnorm_bf16","detail":"37L_qwen_rank2_s1","M":4,"H":2048,"seq_len":0,"top_k_pages":0,"layers":37,"median_us":37.250,"per_layer_us":1.007,"eff_gbps":89.507,"pct_uma_roofline":0.000,"bytes_moved":3334144},
+    {"kind":"gdn_decode","kernel":"gdn_decode_step_fp32","detail":"H16_dk128_dv128","M":1,"H":2048,"seq_len":0,"top_k_pages":0,"layers":1,"median_us":22.521,"per_layer_us":22.521,"eff_gbps":93.848,"pct_uma_roofline":31.503,"bytes_moved":2113536},
+    {"kind":"gdn_decode","kernel":"gdn_decode_step_fp32","detail":"H16_dk128_dv128","M":4,"H":2048,"seq_len":0,"top_k_pages":0,"layers":1,"median_us":54.062,"per_layer_us":54.062,"eff_gbps":156.377,"pct_uma_roofline":52.493,"bytes_moved":8454144},
+    {"kind":"qsa_decode_4o6","kernel":"qsa_decode_4o6_d256","detail":"dense_gate1","M":1,"H":4096,"seq_len":2048,"top_k_pages":0,"layers":1,"median_us":646.875,"per_layer_us":646.875,"eff_gbps":1.862,"pct_uma_roofline":0.625,"bytes_moved":1204224},
+    {"kind":"qsa_decode_4o6","kernel":"qsa_decode_4o6_d256","detail":"sparse_topk32_gate1","M":1,"H":4096,"seq_len":8192,"top_k_pages":32,"layers":1,"median_us":294.583,"per_layer_us":294.583,"eff_gbps":4.088,"pct_uma_roofline":1.372,"bytes_moved":1204224},
+    {"kind":"qsa_decode_4o6","kernel":"qsa_decode_4o6_d256","detail":"dense_gate1","M":4,"H":4096,"seq_len":8192,"top_k_pages":0,"layers":1,"median_us":652.688,"per_layer_us":652.688,"eff_gbps":29.069,"pct_uma_roofline":9.758,"bytes_moved":18972672},
+    {"kind":"qsa_decode_4o6","kernel":"qsa_decode_4o6_d256","detail":"sparse_topk32_gate1","M":4,"H":4096,"seq_len":8192,"top_k_pages":32,"layers":1,"median_us":158.958,"per_layer_us":158.958,"eff_gbps":30.303,"pct_uma_roofline":10.172,"bytes_moved":4816896}
+  ]
+}
