@@ -8,7 +8,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use superalloy_ingot::proto::{DefaultSamplingParameters, FrontendContract};
+use superalloy_ingot::proto::{DefaultSamplingParameters, FrontendContract, ProgramKind, ValueSource};
 use superalloy_ingot::ResolvedSamplingRequest;
 use superalloy_lattice::{RankConsensus, RankCoordinator, SingleRankCoordinator};
 use superalloy_temper::HostStore;
@@ -22,8 +22,10 @@ use crate::frontend::{
 };
 use crate::metrics::ForgeMetrics;
 use crate::model::NativeModel;
-use crate::scheduler::policy::{PolicyConfig, ScheduledPlan};
-use crate::scheduler::{FinishReason, SchedulerRequest, UsefulWorkScheduler};
+use crate::scheduler::policy::{PlannedLane, PlannedPhase, PolicyConfig, ScheduledPlan};
+use crate::scheduler::{
+    ActiveRequestStageView, FinishReason, SchedulerRequest, UsefulWorkScheduler,
+};
 
 /// Engine-level runtime configuration.
 #[derive(Debug, Clone)]
@@ -113,6 +115,7 @@ enum WorkerCommand {
 struct ActiveStreamState {
     parser: StreamingOutputParser,
     grammar: Option<CompiledGrammar>,
+    sampling: ResolvedSamplingRequest,
     tx: tokio_mpsc::UnboundedSender<StreamEvent>,
     prompt_tokens: usize,
     completion_tokens: usize,
@@ -477,6 +480,7 @@ fn run_worker_loop(
                         prompt_tokens: req.prompt_tokens,
                         max_output_tokens: req.max_output_tokens,
                         seed: req.seed,
+                        sampling: Some(req.sampling),
                         constrained,
                         has_host_stops,
                         arrival_ns: now_ns,
@@ -500,6 +504,7 @@ fn run_worker_loop(
                         ActiveStreamState {
                             parser,
                             grammar: req.grammar,
+                            sampling: req.sampling,
                             tx,
                             prompt_tokens: prompt_len,
                             completion_tokens: 0,
@@ -564,32 +569,43 @@ fn run_worker_loop(
         let _ = scheduler.ensure_decode_page_growth();
 
         // 4. Plan & submit next GPU step while pipeline slot is open.
+        let mut waiting_for_host_staged_decode = false;
         if !shutting_down || scheduler.active_count() > 0 {
             if let Some(plan) = scheduler.plan() {
-                // Upload per-lane input bindings & optional grammar allowlist mask before dispatch.
-                if let Err(e) = upload_plan_inputs(&mut executor, &plan, &streams, &tokenizer) {
-                    executor.inject_fault(format!("input upload failed: {e}"));
-                    continue;
-                }
+                let host_staged_decode = plan_binds_host_decode_tokens(&plan, executor.model());
+                if host_staged_decode && executor.inflight_count() > 0 {
+                    // A decode program that reads host-staged next-token / position inputs must
+                    // wait for the in-flight frame to complete before staging the next step,
+                    // preventing stale duplicate token submission under 2-frame pipelining.
+                    waiting_for_host_staged_decode = true;
+                } else {
+                    // Upload per-lane input bindings & optional grammar allowlist mask before dispatch.
+                    if let Err(e) =
+                        upload_plan_inputs(&mut executor, &plan, &scheduler, &streams, &tokenizer)
+                    {
+                        executor.inject_fault(format!("input upload failed: {e}"));
+                        continue;
+                    }
 
-                let pipe_ctx = PipeliningContext {
-                    program_kind: Some(plan.kind),
-                    has_active_grammar: plan.constrained,
-                    has_host_stops: plan.has_host_stops,
-                    has_host_pending_tokens: plan.has_host_pending_tokens,
-                    cost_unknown_or_stale: plan.estimated_duration_ns == 0,
-                    is_phase_transition: false,
-                };
-                match executor.submit(plan.program_index, pipe_ctx) {
-                    Ok(fence) => {
-                        if let Err(e) = scheduler.commit(&plan, fence) {
-                            executor.inject_fault(format!("scheduler commit failed: {e}"));
+                    let pipe_ctx = PipeliningContext {
+                        program_kind: Some(plan.kind),
+                        has_active_grammar: plan.constrained,
+                        has_host_stops: plan.has_host_stops,
+                        has_host_pending_tokens: plan.has_host_pending_tokens || host_staged_decode,
+                        cost_unknown_or_stale: plan.estimated_duration_ns == 0,
+                        is_phase_transition: false,
+                    };
+                    match executor.submit(plan.program_index, pipe_ctx) {
+                        Ok(fence) => {
+                            if let Err(e) = scheduler.commit(&plan, fence) {
+                                executor.inject_fault(format!("scheduler commit failed: {e}"));
+                                continue;
+                            }
+                        }
+                        Err(e) => {
+                            executor.inject_fault(format!("executor submit failed: {e}"));
                             continue;
                         }
-                    }
-                    Err(e) => {
-                        executor.inject_fault(format!("executor submit failed: {e}"));
-                        continue;
                     }
                 }
             }
@@ -597,7 +613,10 @@ fn run_worker_loop(
 
         // 5. Reap completed GPU frame(s) and deliver parsed UTF-8 / reasoning / tool deltas.
         let completed_res = if executor.inflight_count() > 0
-            && (executor.inflight_count() >= 2 || scheduler.plan().is_none() || shutting_down)
+            && (executor.inflight_count() >= 2
+                || waiting_for_host_staged_decode
+                || scheduler.plan().is_none()
+                || shutting_down)
         {
             executor.wait_next_completion(10_000)
         } else {
@@ -760,17 +779,298 @@ fn run_worker_loop(
     let _ = executor.shutdown_drain(shutdown_timeout);
 }
 
-/// Stage per-lane host input bindings (`ValueSource::RequestSlot`, `RequestGeneration`,
-/// `GrammarMask`, `PrefillRow`) into the upcoming frame's disjoint staging buffer so 2-frame
-/// pipelining is 100% race-free on shared UMA buffers.
+/// Returns true when a `Decode` program consumes host-staged token/position inputs rather than
+/// reading its next autoregressive token solely from GPU-resident state.
+#[inline]
+fn plan_binds_host_decode_tokens(plan: &ScheduledPlan, model: &NativeModel) -> bool {
+    if plan.kind != ProgramKind::Decode {
+        return false;
+    }
+    model
+        .programs()
+        .get(plan.program_index)
+        .map(|prog| {
+            prog.contract.inputs.iter().any(|b| {
+                matches!(
+                    ValueSource::try_from(b.source).unwrap_or(ValueSource::Unspecified),
+                    ValueSource::PromptToken
+                        | ValueSource::PendingToken
+                        | ValueSource::PromptPosition
+                )
+            })
+        })
+        .unwrap_or(false)
+}
+
+#[inline]
+fn lane_query_len(lane: &PlannedLane, view: &ActiveRequestStageView) -> usize {
+    match lane.phase {
+        PlannedPhase::Prefill { tokens, .. } => {
+            let rem = view.prompt_tokens.len().saturating_sub(view.consumed_tokens);
+            tokens.min(rem)
+        }
+        PlannedPhase::Decode { width } => width.max(1),
+        PlannedPhase::Resume => 1,
+        PlannedPhase::Init | PlannedPhase::Restore | PlannedPhase::Snapshot => 0,
+    }
+}
+
+/// Number of tokens already written into KV cache prior to executing the upcoming step.
+///
+/// - During `Prefill` / `TerminalPrefill`, `generated_tokens` is empty and `consumed_tokens`
+///   holds the prefix already in KV cache (`0` on the first chunk).
+/// - Once `TerminalPrefill` finishes prompt length `P` and emits `tok_0`, the scheduler holds
+///   `consumed_tokens == P` and `generated_tokens == [tok_0]`. `Decode` step 1 feeds `tok_0`
+///   at position `P` and writes KV slot `P`, so `P` tokens are already cached (`P + 1 - 1`).
+/// - On `Decode` step `k`, `generated_tokens` has length `k` and `tok_{k-1}` is the pending
+///   input token at position `P + k - 1`, with `P + k - 1` tokens already in KV cache.
+#[inline]
+fn kv_consumed_before_step(view: &ActiveRequestStageView) -> usize {
+    view.consumed_tokens + view.generated_tokens.len().saturating_sub(1)
+}
+
+/// Encode the host-to-GPU staging payload for a single `ValueSource` binding.
+fn encode_value_source_bytes(
+    src: ValueSource,
+    avail_bytes: usize,
+    lane_cap: usize,
+    plan: &ScheduledPlan,
+    scheduler: &UsefulWorkScheduler,
+    streams: &HashMap<u64, ActiveStreamState>,
+    tokenizer: &NativeTokenizer,
+) -> Option<Vec<u8>> {
+    match src {
+        ValueSource::RequestSlot => {
+            let mut slots = vec![0i32; lane_cap];
+            for (i, lane) in plan.lanes.iter().enumerate().take(lane_cap) {
+                slots[i] = lane.slot as i32;
+            }
+            let bytes: Vec<u8> = slots.iter().flat_map(|v| v.to_le_bytes()).collect();
+            Some(bytes)
+        }
+        ValueSource::RequestGeneration => {
+            let mut gens = vec![0i64; lane_cap];
+            for (i, lane) in plan.lanes.iter().enumerate().take(lane_cap) {
+                gens[i] = lane.generation as i64;
+            }
+            let bytes: Vec<u8> = gens.iter().flat_map(|v| v.to_le_bytes()).collect();
+            Some(bytes)
+        }
+        ValueSource::PrefillRow => Some(plan.prefill_row.to_le_bytes().to_vec()),
+        ValueSource::PromptToken | ValueSource::PendingToken => {
+            let max_elems = avail_bytes / 4;
+            if max_elems == 0 {
+                return None;
+            }
+            let is_prefill_prog = src == ValueSource::PromptToken
+                && matches!(
+                    plan.kind,
+                    ProgramKind::Prefill
+                        | ProgramKind::TerminalPrefill
+                        | ProgramKind::ScoredPrefill
+                )
+                && plan.lanes.len() == 1;
+            if is_prefill_prog {
+                let lane = &plan.lanes[0];
+                if let Some(view) = scheduler.active_request_stage_view(lane.request_id) {
+                    let query_len = lane_query_len(lane, &view);
+                    if max_elems >= query_len {
+                        let mut tokens = vec![0i32; max_elems];
+                        let slice = &view.prompt_tokens
+                            [view.consumed_tokens..view.consumed_tokens + query_len];
+                        for (dst, &tok) in tokens.iter_mut().zip(slice) {
+                            *dst = tok as i32;
+                        }
+                        return Some(tokens.iter().flat_map(|v| v.to_le_bytes()).collect());
+                    }
+                }
+            }
+            let n = lane_cap.min(max_elems);
+            let mut tokens = vec![0i32; n];
+            for (i, lane) in plan.lanes.iter().enumerate().take(n) {
+                if let Some(view) = scheduler.active_request_stage_view(lane.request_id) {
+                    let next_tok = view
+                        .generated_tokens
+                        .last()
+                        .copied()
+                        .or_else(|| view.prompt_tokens.last().copied())
+                        .unwrap_or(0);
+                    tokens[i] = next_tok as i32;
+                }
+            }
+            Some(tokens.iter().flat_map(|v| v.to_le_bytes()).collect())
+        }
+        ValueSource::PromptPosition => {
+            let max_elems = avail_bytes / 4;
+            if max_elems == 0 {
+                return None;
+            }
+            let is_prefill_prog = matches!(
+                plan.kind,
+                ProgramKind::Prefill | ProgramKind::TerminalPrefill | ProgramKind::ScoredPrefill
+            ) && plan.lanes.len() == 1;
+            if is_prefill_prog {
+                let lane = &plan.lanes[0];
+                if let Some(view) = scheduler.active_request_stage_view(lane.request_id) {
+                    let query_len = lane_query_len(lane, &view);
+                    if max_elems >= query_len {
+                        let mut positions = vec![-1i32; max_elems];
+                        for (i, dst) in positions.iter_mut().take(query_len).enumerate() {
+                            *dst = (view.consumed_tokens + i) as i32;
+                        }
+                        return Some(positions.iter().flat_map(|v| v.to_le_bytes()).collect());
+                    }
+                }
+            }
+            let n = lane_cap.min(max_elems);
+            let mut positions = vec![-1i32; n];
+            for (i, lane) in plan.lanes.iter().enumerate().take(n) {
+                if let Some(view) = scheduler.active_request_stage_view(lane.request_id) {
+                    positions[i] = kv_consumed_before_step(&view) as i32;
+                }
+            }
+            Some(positions.iter().flat_map(|v| v.to_le_bytes()).collect())
+        }
+        ValueSource::QueryLength => {
+            let n = lane_cap.min(avail_bytes / 4);
+            if n == 0 {
+                return None;
+            }
+            let mut qlen = vec![0i32; n];
+            for (i, lane) in plan.lanes.iter().enumerate().take(n) {
+                qlen[i] = if let Some(view) = scheduler.active_request_stage_view(lane.request_id) {
+                    lane_query_len(lane, &view) as i32
+                } else {
+                    lane.expected_tokens as i32
+                };
+            }
+            Some(qlen.iter().flat_map(|v| v.to_le_bytes()).collect())
+        }
+        ValueSource::ConsumedTokens => {
+            let n = lane_cap.min(avail_bytes / 8);
+            if n == 0 {
+                return None;
+            }
+            let mut consumed = vec![0i64; n];
+            for (i, lane) in plan.lanes.iter().enumerate().take(n) {
+                if let Some(view) = scheduler.active_request_stage_view(lane.request_id) {
+                    consumed[i] = kv_consumed_before_step(&view) as i64;
+                }
+            }
+            Some(consumed.iter().flat_map(|v| v.to_le_bytes()).collect())
+        }
+        ValueSource::PageTable => {
+            if lane_cap == 0 {
+                return None;
+            }
+            let max_pages_per_seq = avail_bytes / (4 * lane_cap);
+            if max_pages_per_seq == 0 {
+                return None;
+            }
+            let mut table = vec![0i32; lane_cap * max_pages_per_seq];
+            for (i, lane) in plan.lanes.iter().enumerate().take(lane_cap) {
+                if let Some(view) = scheduler.active_request_stage_view(lane.request_id) {
+                    let row_base = i * max_pages_per_seq;
+                    let count = view.physical_pages.len().min(max_pages_per_seq);
+                    for p in 0..count {
+                        table[row_base + p] = view.physical_pages[p] as i32;
+                    }
+                }
+            }
+            Some(table.iter().flat_map(|v| v.to_le_bytes()).collect())
+        }
+        ValueSource::SamplingSeed => {
+            let n = lane_cap.min(avail_bytes / 8);
+            if n == 0 {
+                return None;
+            }
+            let mut seeds = vec![0u64; n];
+            for (i, lane) in plan.lanes.iter().enumerate().take(n) {
+                if let Some(view) = scheduler.active_request_stage_view(lane.request_id) {
+                    seeds[i] = view.seed;
+                }
+            }
+            Some(seeds.iter().flat_map(|v| v.to_le_bytes()).collect())
+        }
+        ValueSource::SamplingParameters => {
+            if avail_bytes == 0 || lane_cap == 0 {
+                return None;
+            }
+            let mut buf = vec![0u8; 32 * lane_cap];
+            for (i, lane) in plan.lanes.iter().enumerate().take(lane_cap) {
+                if let Some(view) = scheduler.active_request_stage_view(lane.request_id) {
+                    let stream_sampling = streams.get(&lane.request_id).map(|st| st.sampling);
+                    let temperature = stream_sampling
+                        .map(|s| s.temperature)
+                        .unwrap_or(view.temperature);
+                    let top_p = stream_sampling.map(|s| s.top_p).unwrap_or(view.top_p);
+                    let min_p = stream_sampling.map(|s| s.min_p).unwrap_or(0.0);
+                    let repetition_penalty = stream_sampling
+                        .map(|s| s.repetition_penalty)
+                        .unwrap_or(1.0);
+                    let presence_penalty =
+                        stream_sampling.map(|s| s.presence_penalty).unwrap_or(0.0);
+                    let frequency_penalty =
+                        stream_sampling.map(|s| s.frequency_penalty).unwrap_or(0.0);
+                    let top_k = stream_sampling
+                        .map(|s| s.top_k.max(0) as u32)
+                        .unwrap_or(view.top_k);
+                    let max_output_tokens = view.max_output_tokens as u32;
+
+                    let off = i * 32;
+                    buf[off..off + 4].copy_from_slice(&temperature.to_le_bytes());
+                    buf[off + 4..off + 8].copy_from_slice(&top_p.to_le_bytes());
+                    buf[off + 8..off + 12].copy_from_slice(&min_p.to_le_bytes());
+                    buf[off + 12..off + 16].copy_from_slice(&repetition_penalty.to_le_bytes());
+                    buf[off + 16..off + 20].copy_from_slice(&presence_penalty.to_le_bytes());
+                    buf[off + 20..off + 24].copy_from_slice(&frequency_penalty.to_le_bytes());
+                    buf[off + 24..off + 28].copy_from_slice(&top_k.to_le_bytes());
+                    buf[off + 28..off + 32].copy_from_slice(&max_output_tokens.to_le_bytes());
+                }
+            }
+            buf.truncate(avail_bytes);
+            Some(buf)
+        }
+        ValueSource::GrammarMask => {
+            if avail_bytes == 0 {
+                return None;
+            }
+            let mut mask_bytes: Vec<u8> = if let Some(grammar) = plan
+                .lanes
+                .first()
+                .and_then(|l| streams.get(&l.request_id))
+                .and_then(|st| st.grammar.as_ref())
+            {
+                grammar
+                    .compute_token_mask(tokenizer)
+                    .iter()
+                    .flat_map(|w| w.to_le_bytes())
+                    .collect()
+            } else {
+                vec![0xFFu8; tokenizer.vocab_size().div_ceil(32) * 4]
+            };
+            mask_bytes.truncate(avail_bytes);
+            if mask_bytes.is_empty() {
+                None
+            } else {
+                Some(mask_bytes)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Stage per-lane host input bindings (`RequestSlot`, `RequestGeneration`, `QueryLength`,
+/// `PromptToken`, `PendingToken`, `PromptPosition`, `PageTable`, `ConsumedTokens`, `PrefillRow`,
+/// `SamplingSeed`, `SamplingParameters`, `GrammarMask`) into the upcoming frame's disjoint
+/// staging buffer so 2-frame pipelining is 100% race-free on shared UMA buffers.
 fn upload_plan_inputs(
     executor: &mut ProgramExecutor,
     plan: &ScheduledPlan,
+    scheduler: &UsefulWorkScheduler,
     streams: &HashMap<u64, ActiveStreamState>,
     tokenizer: &NativeTokenizer,
 ) -> Result<(), ForgeError> {
-    use superalloy_ingot::proto::ValueSource;
-
     let inputs = executor.model().programs()[plan.program_index]
         .contract
         .inputs
@@ -779,62 +1079,23 @@ fn upload_plan_inputs(
 
     for binding in inputs {
         let src = ValueSource::try_from(binding.source).unwrap_or(ValueSource::Unspecified);
-        match src {
-            ValueSource::RequestSlot => {
-                let mut slots = vec![0i32; lane_cap];
-                for (i, lane) in plan.lanes.iter().enumerate().take(lane_cap) {
-                    slots[i] = lane.slot as i32;
-                }
-                let bytes: Vec<u8> = slots.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let avail_bytes = executor
+            .model()
+            .allocation(binding.allocation_id)
+            .map(|a| a.buffer.len().saturating_sub(binding.byte_offset as usize))
+            .unwrap_or(0);
+        if let Some(bytes) = encode_value_source_bytes(
+            src,
+            avail_bytes,
+            lane_cap,
+            plan,
+            scheduler,
+            streams,
+            tokenizer,
+        ) {
+            if !bytes.is_empty() {
                 executor.stage_input_write(binding.allocation_id, binding.byte_offset, &bytes)?;
             }
-            ValueSource::RequestGeneration => {
-                let mut gens = vec![0i64; lane_cap];
-                for (i, lane) in plan.lanes.iter().enumerate().take(lane_cap) {
-                    gens[i] = lane.generation as i64;
-                }
-                let bytes: Vec<u8> = gens.iter().flat_map(|v| v.to_le_bytes()).collect();
-                executor.stage_input_write(binding.allocation_id, binding.byte_offset, &bytes)?;
-            }
-            ValueSource::PrefillRow => {
-                executor.stage_input_write(
-                    binding.allocation_id,
-                    binding.byte_offset,
-                    &plan.prefill_row.to_le_bytes(),
-                )?;
-            }
-            ValueSource::GrammarMask => {
-                let max_len = executor
-                    .model()
-                    .allocation(binding.allocation_id)
-                    .map(|a| a.buffer.len().saturating_sub(binding.byte_offset as usize))
-                    .unwrap_or(0);
-                if max_len > 0 {
-                    let mask_bytes: Vec<u8> = if let Some(grammar) = plan
-                        .lanes
-                        .first()
-                        .and_then(|l| streams.get(&l.request_id))
-                        .and_then(|st| st.grammar.as_ref())
-                    {
-                        grammar
-                            .compute_token_mask(tokenizer)
-                            .iter()
-                            .flat_map(|w| w.to_le_bytes())
-                            .collect()
-                    } else {
-                        vec![0xFFu8; tokenizer.vocab_size().div_ceil(32) * 4]
-                    };
-                    let write_len = mask_bytes.len().min(max_len);
-                    if write_len > 0 {
-                        executor.stage_input_write(
-                            binding.allocation_id,
-                            binding.byte_offset,
-                            &mask_bytes[..write_len],
-                        )?;
-                    }
-                }
-            }
-            _ => {}
         }
     }
     Ok(())
@@ -845,4 +1106,645 @@ fn unix_timestamp_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::executor::{CompletionRecord, CompletionStatus, FrameTiming};
+    use superalloy_ingot::proto::GraphContract;
+
+    fn make_graph(name: &str, kind: ProgramKind, batch_cap: u64, token_cap: u64) -> GraphContract {
+        GraphContract {
+            name: name.to_string(),
+            kind: kind as i32,
+            batch_capacity: batch_cap,
+            token_capacity: token_cap,
+            prefill_capacity: if matches!(
+                kind,
+                ProgramKind::Prefill | ProgramKind::TerminalPrefill | ProgramKind::ScoredPrefill
+            ) {
+                token_cap
+            } else {
+                0
+            },
+            packed_token_capacity: token_cap,
+            state_rows_per_request: 1,
+            ..GraphContract::default()
+        }
+    }
+
+    fn decode_i32s(bytes: &[u8]) -> Vec<i32> {
+        bytes
+            .chunks_exact(4)
+            .map(|c| i32::from_le_bytes(c.try_into().unwrap()))
+            .collect()
+    }
+
+    fn decode_i64s(bytes: &[u8]) -> Vec<i64> {
+        bytes
+            .chunks_exact(8)
+            .map(|c| i64::from_le_bytes(c.try_into().unwrap()))
+            .collect()
+    }
+
+    fn decode_u64s(bytes: &[u8]) -> Vec<u64> {
+        bytes
+            .chunks_exact(8)
+            .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn value_source_staging_terminal_prefill_to_decode_lifecycle() {
+        let graphs = vec![
+            make_graph("prefill_4", ProgramKind::Prefill, 1, 4),
+            make_graph("terminal_prefill_8", ProgramKind::TerminalPrefill, 1, 8),
+            make_graph("decode_b4", ProgramKind::Decode, 4, 4),
+        ];
+        let mut sched = UsefulWorkScheduler::new(
+            "unit-test-model",
+            &graphs,
+            4,
+            128,
+            64,
+            1024,
+            256,
+            32,
+            5,
+            8,
+            16,
+            PolicyConfig::balanced(),
+            None,
+        )
+        .unwrap();
+
+        let sampling = ResolvedSamplingRequest {
+            temperature: 0.75,
+            top_k: 40,
+            top_p: 0.9,
+            min_p: 0.05,
+            repetition_penalty: 1.1,
+            presence_penalty: 0.2,
+            frequency_penalty: 0.15,
+        };
+        sched
+            .enqueue_request(SchedulerRequest {
+                id: 101,
+                prompt_tokens: vec![11, 22, 33, 44, 55],
+                max_output_tokens: 16,
+                seed: 0xDEAD_BEEF_1234_5678,
+                sampling: Some(sampling),
+                constrained: false,
+                has_host_stops: false,
+                arrival_ns: 0,
+            })
+            .unwrap();
+        sched.advance_to(1_000).unwrap();
+
+        let view0 = sched.active_request_stage_view(101).expect("active view");
+        assert_eq!(view0.prompt_tokens, vec![11, 22, 33, 44, 55]);
+        assert_eq!(view0.consumed_tokens, 0);
+        assert!(view0.generated_tokens.is_empty());
+        assert_eq!(view0.physical_pages.len(), 2); // ceil(5/64)=1 prompt page + 1 output page
+        assert_eq!(view0.max_output_tokens, 16);
+        assert_eq!(view0.temperature, 0.75);
+        assert_eq!(view0.top_p, 0.9);
+        assert_eq!(view0.top_k, 40);
+        assert_eq!(view0.seed, 0xDEAD_BEEF_1234_5678);
+
+        let (tx, _rx) = tokio_mpsc::unbounded_channel();
+        let mut streams = HashMap::new();
+        streams.insert(
+            101,
+            ActiveStreamState {
+                parser: StreamingOutputParser::from_contract(None, true, StopConfig::default()),
+                grammar: None,
+                sampling,
+                tx,
+                prompt_tokens: 5,
+                completion_tokens: 0,
+                finished: false,
+            },
+        );
+        let tok = NativeTokenizer::byte_fallback(300, vec![256]);
+        let lane_cap = 4usize;
+
+        // 1. TerminalPrefill step: prompt length 5 inside 8-token buffer.
+        let plan_tp = sched.plan().expect("TerminalPrefill plan");
+        assert_eq!(plan_tp.kind, ProgramKind::TerminalPrefill);
+
+        let pt_bytes = encode_value_source_bytes(
+            ValueSource::PromptToken,
+            8 * 4,
+            lane_cap,
+            &plan_tp,
+            &sched,
+            &streams,
+            &tok,
+        )
+        .unwrap();
+        assert_eq!(decode_i32s(&pt_bytes), vec![11, 22, 33, 44, 55, 0, 0, 0]);
+
+        let pos_bytes = encode_value_source_bytes(
+            ValueSource::PromptPosition,
+            8 * 4,
+            lane_cap,
+            &plan_tp,
+            &sched,
+            &streams,
+            &tok,
+        )
+        .unwrap();
+        assert_eq!(decode_i32s(&pos_bytes), vec![0, 1, 2, 3, 4, -1, -1, -1]);
+
+        let qlen_bytes = encode_value_source_bytes(
+            ValueSource::QueryLength,
+            lane_cap * 4,
+            lane_cap,
+            &plan_tp,
+            &sched,
+            &streams,
+            &tok,
+        )
+        .unwrap();
+        assert_eq!(decode_i32s(&qlen_bytes), vec![5, 0, 0, 0]);
+
+        let cons_bytes = encode_value_source_bytes(
+            ValueSource::ConsumedTokens,
+            lane_cap * 8,
+            lane_cap,
+            &plan_tp,
+            &sched,
+            &streams,
+            &tok,
+        )
+        .unwrap();
+        assert_eq!(decode_i64s(&cons_bytes), vec![0, 0, 0, 0]);
+
+        let ptab_bytes = encode_value_source_bytes(
+            ValueSource::PageTable,
+            lane_cap * 4 * 4, // 4 pages per seq
+            lane_cap,
+            &plan_tp,
+            &sched,
+            &streams,
+            &tok,
+        )
+        .unwrap();
+        let ptab = decode_i32s(&ptab_bytes);
+        assert_eq!(ptab.len(), lane_cap * 4);
+        assert_eq!(ptab[0], view0.physical_pages[0] as i32);
+        assert_eq!(ptab[1], view0.physical_pages[1] as i32);
+        assert_eq!(ptab[2], 0);
+        assert_eq!(ptab[3], 0);
+        assert!(ptab[4..].iter().all(|&x| x == 0));
+
+        let seed_bytes = encode_value_source_bytes(
+            ValueSource::SamplingSeed,
+            lane_cap * 8,
+            lane_cap,
+            &plan_tp,
+            &sched,
+            &streams,
+            &tok,
+        )
+        .unwrap();
+        assert_eq!(decode_u64s(&seed_bytes), vec![0xDEAD_BEEF_1234_5678, 0, 0, 0]);
+
+        let sp_bytes = encode_value_source_bytes(
+            ValueSource::SamplingParameters,
+            lane_cap * 32,
+            lane_cap,
+            &plan_tp,
+            &sched,
+            &streams,
+            &tok,
+        )
+        .unwrap();
+        assert_eq!(sp_bytes.len(), lane_cap * 32);
+        assert_eq!(f32::from_le_bytes(sp_bytes[0..4].try_into().unwrap()), 0.75);
+        assert_eq!(f32::from_le_bytes(sp_bytes[4..8].try_into().unwrap()), 0.9);
+        assert_eq!(f32::from_le_bytes(sp_bytes[8..12].try_into().unwrap()), 0.05);
+        assert_eq!(f32::from_le_bytes(sp_bytes[12..16].try_into().unwrap()), 1.1);
+        assert_eq!(f32::from_le_bytes(sp_bytes[16..20].try_into().unwrap()), 0.2);
+        assert_eq!(f32::from_le_bytes(sp_bytes[20..24].try_into().unwrap()), 0.15);
+        assert_eq!(u32::from_le_bytes(sp_bytes[24..28].try_into().unwrap()), 40);
+        assert_eq!(u32::from_le_bytes(sp_bytes[28..32].try_into().unwrap()), 16);
+        assert!(sp_bytes[32..].iter().all(|&b| b == 0));
+
+        // Commit & complete TerminalPrefill emitting first generated token `77`.
+        sched.commit(&plan_tp, 1).unwrap();
+        let tp_rec = CompletionRecord {
+            lane: 0,
+            generation: plan_tp.lanes[0].generation as i64,
+            submission_sequence: 1,
+            consumed_tokens: 5,
+            generated_tokens: 1,
+            token_id: 77,
+            status: CompletionStatus::Running,
+            error_code: 0,
+            emitted_count: 1,
+            offered_drafts: 0,
+            accepted_drafts: 0,
+            copy_offered_mask: 0,
+            draft_cache_consumed: -1,
+            verification_width: 1,
+            tokens: vec![77],
+        };
+        let timing = FrameTiming {
+            fence: 1,
+            frame_index: 0,
+            gpu_duration_ns: 1_000_000,
+            wall_duration_ns: 1_000_000,
+            was_isolated: true,
+        };
+        let bursts = sched.complete(1, &[tp_rec], timing, 2_000).unwrap();
+        assert_eq!(bursts.len(), 1);
+        assert_eq!(bursts[0].tokens, vec![77]);
+
+        // 2. Decode step 1: must feed `77` at position `5` (`prompt_len`) with `ConsumedTokens = 5`!
+        let plan_d1 = sched.plan().expect("Decode step 1 plan");
+        assert_eq!(plan_d1.kind, ProgramKind::Decode);
+
+        let d1_toks = encode_value_source_bytes(
+            ValueSource::PromptToken,
+            lane_cap * 4,
+            lane_cap,
+            &plan_d1,
+            &sched,
+            &streams,
+            &tok,
+        )
+        .unwrap();
+        assert_eq!(decode_i32s(&d1_toks), vec![77, 0, 0, 0]);
+
+        let d1_pos = encode_value_source_bytes(
+            ValueSource::PromptPosition,
+            lane_cap * 4,
+            lane_cap,
+            &plan_d1,
+            &sched,
+            &streams,
+            &tok,
+        )
+        .unwrap();
+        assert_eq!(decode_i32s(&d1_pos), vec![5, -1, -1, -1]);
+
+        let d1_qlen = encode_value_source_bytes(
+            ValueSource::QueryLength,
+            lane_cap * 4,
+            lane_cap,
+            &plan_d1,
+            &sched,
+            &streams,
+            &tok,
+        )
+        .unwrap();
+        assert_eq!(decode_i32s(&d1_qlen), vec![1, 0, 0, 0]);
+
+        let d1_cons = encode_value_source_bytes(
+            ValueSource::ConsumedTokens,
+            lane_cap * 8,
+            lane_cap,
+            &plan_d1,
+            &sched,
+            &streams,
+            &tok,
+        )
+        .unwrap();
+        assert_eq!(decode_i64s(&d1_cons), vec![5, 0, 0, 0]);
+
+        // Complete Decode step 1 emitting `88`.
+        sched.commit(&plan_d1, 2).unwrap();
+        let d1_rec = CompletionRecord {
+            lane: 0,
+            generation: plan_d1.lanes[0].generation as i64,
+            submission_sequence: 2,
+            consumed_tokens: 6,
+            generated_tokens: 2,
+            token_id: 88,
+            status: CompletionStatus::Running,
+            error_code: 0,
+            emitted_count: 1,
+            offered_drafts: 0,
+            accepted_drafts: 0,
+            copy_offered_mask: 0,
+            draft_cache_consumed: -1,
+            verification_width: 1,
+            tokens: vec![88],
+        };
+        sched.complete(2, &[d1_rec], timing, 3_000).unwrap();
+
+        // 3. Decode step 2: must feed `88` at position `6` with `ConsumedTokens = 6`!
+        let plan_d2 = sched.plan().expect("Decode step 2 plan");
+        assert_eq!(plan_d2.kind, ProgramKind::Decode);
+        let d2_toks = encode_value_source_bytes(
+            ValueSource::PendingToken,
+            lane_cap * 4,
+            lane_cap,
+            &plan_d2,
+            &sched,
+            &streams,
+            &tok,
+        )
+        .unwrap();
+        assert_eq!(decode_i32s(&d2_toks), vec![88, 0, 0, 0]);
+        let d2_pos = encode_value_source_bytes(
+            ValueSource::PromptPosition,
+            lane_cap * 4,
+            lane_cap,
+            &plan_d2,
+            &sched,
+            &streams,
+            &tok,
+        )
+        .unwrap();
+        assert_eq!(decode_i32s(&d2_pos), vec![6, -1, -1, -1]);
+        let d2_cons = encode_value_source_bytes(
+            ValueSource::ConsumedTokens,
+            lane_cap * 8,
+            lane_cap,
+            &plan_d2,
+            &sched,
+            &streams,
+            &tok,
+        )
+        .unwrap();
+        assert_eq!(decode_i64s(&d2_cons), vec![6, 0, 0, 0]);
+    }
+
+    #[test]
+    fn value_source_staging_chunked_prefill_advances_slice_and_consumed_tokens() {
+        let graphs = vec![
+            make_graph("prefill_4", ProgramKind::Prefill, 1, 4),
+            make_graph("terminal_prefill_4", ProgramKind::TerminalPrefill, 1, 4),
+            make_graph("decode_b2", ProgramKind::Decode, 2, 2),
+        ];
+        let mut sched = UsefulWorkScheduler::new(
+            "unit-test-chunked",
+            &graphs,
+            2,
+            64,
+            64,
+            1024,
+            256,
+            16,
+            3,
+            4,
+            8,
+            PolicyConfig::balanced(),
+            None,
+        )
+        .unwrap();
+        sched
+            .enqueue_request(SchedulerRequest {
+                id: 7,
+                prompt_tokens: vec![10, 20, 30, 40, 50, 60],
+                max_output_tokens: 8,
+                seed: 99,
+                sampling: None,
+                constrained: false,
+                has_host_stops: false,
+                arrival_ns: 0,
+            })
+            .unwrap();
+        sched.advance_to(100).unwrap();
+
+        let streams = HashMap::new();
+        let tok = NativeTokenizer::byte_fallback(300, vec![256]);
+        let timing = FrameTiming {
+            fence: 1,
+            frame_index: 0,
+            gpu_duration_ns: 500_000,
+            wall_duration_ns: 500_000,
+            was_isolated: true,
+        };
+
+        // Chunk 1: non-terminal Prefill of 4 tokens (indices 0..4).
+        let p1 = sched.plan().expect("chunk 1 prefill");
+        assert_eq!(p1.kind, ProgramKind::Prefill);
+        assert_eq!(
+            decode_i32s(
+                &encode_value_source_bytes(ValueSource::PromptToken, 4 * 4, 2, &p1, &sched, &streams, &tok).unwrap()
+            ),
+            vec![10, 20, 30, 40]
+        );
+        assert_eq!(
+            decode_i32s(
+                &encode_value_source_bytes(ValueSource::PromptPosition, 4 * 4, 2, &p1, &sched, &streams, &tok).unwrap()
+            ),
+            vec![0, 1, 2, 3]
+        );
+        assert_eq!(
+            decode_i32s(
+                &encode_value_source_bytes(ValueSource::QueryLength, 2 * 4, 2, &p1, &sched, &streams, &tok).unwrap()
+            ),
+            vec![4, 0]
+        );
+        assert_eq!(
+            decode_i64s(
+                &encode_value_source_bytes(ValueSource::ConsumedTokens, 2 * 8, 2, &p1, &sched, &streams, &tok).unwrap()
+            ),
+            vec![0, 0]
+        );
+
+        sched.commit(&p1, 1).unwrap();
+        sched.complete(1, &[], timing, 200).unwrap();
+
+        // Chunk 2: TerminalPrefill of remaining 2 tokens (indices 4..6) with consumed=4.
+        let p2 = sched.plan().expect("chunk 2 terminal prefill");
+        assert_eq!(p2.kind, ProgramKind::TerminalPrefill);
+        assert_eq!(
+            decode_i32s(
+                &encode_value_source_bytes(ValueSource::PromptToken, 4 * 4, 2, &p2, &sched, &streams, &tok).unwrap()
+            ),
+            vec![50, 60, 0, 0]
+        );
+        assert_eq!(
+            decode_i32s(
+                &encode_value_source_bytes(ValueSource::PromptPosition, 4 * 4, 2, &p2, &sched, &streams, &tok).unwrap()
+            ),
+            vec![4, 5, -1, -1]
+        );
+        assert_eq!(
+            decode_i32s(
+                &encode_value_source_bytes(ValueSource::QueryLength, 2 * 4, 2, &p2, &sched, &streams, &tok).unwrap()
+            ),
+            vec![2, 0]
+        );
+        assert_eq!(
+            decode_i64s(
+                &encode_value_source_bytes(ValueSource::ConsumedTokens, 2 * 8, 2, &p2, &sched, &streams, &tok).unwrap()
+            ),
+            vec![4, 0]
+        );
+    }
+
+    #[test]
+    fn value_source_staging_multi_lane_decode_batch() {
+        let graphs = vec![
+            make_graph("terminal_prefill_8", ProgramKind::TerminalPrefill, 1, 8),
+            make_graph("decode_b4", ProgramKind::Decode, 4, 4),
+        ];
+        let mut sched = UsefulWorkScheduler::new(
+            "unit-test-multilane",
+            &graphs,
+            4,
+            128,
+            64,
+            1024,
+            256,
+            32,
+            5,
+            8,
+            16,
+            PolicyConfig::balanced(),
+            None,
+        )
+        .unwrap();
+
+        let s1 = ResolvedSamplingRequest {
+            temperature: 0.6,
+            top_k: 20,
+            top_p: 0.85,
+            min_p: 0.0,
+            repetition_penalty: 1.0,
+            presence_penalty: 0.0,
+            frequency_penalty: 0.0,
+        };
+        let s2 = ResolvedSamplingRequest {
+            temperature: 1.2,
+            top_k: 50,
+            top_p: 0.95,
+            min_p: 0.02,
+            repetition_penalty: 1.05,
+            presence_penalty: 0.1,
+            frequency_penalty: 0.05,
+        };
+        sched
+            .enqueue_request(SchedulerRequest {
+                id: 1,
+                prompt_tokens: vec![1, 2, 3],
+                max_output_tokens: 10,
+                seed: 111,
+                sampling: Some(s1),
+                constrained: false,
+                has_host_stops: false,
+                arrival_ns: 0,
+            })
+            .unwrap();
+        sched
+            .enqueue_request(SchedulerRequest {
+                id: 2,
+                prompt_tokens: vec![4, 5, 6, 7, 8],
+                max_output_tokens: 12,
+                seed: 222,
+                sampling: Some(s2),
+                constrained: false,
+                has_host_stops: false,
+                arrival_ns: 1,
+            })
+            .unwrap();
+        sched.advance_to(100).unwrap();
+
+        let timing = FrameTiming {
+            fence: 1,
+            frame_index: 0,
+            gpu_duration_ns: 500_000,
+            wall_duration_ns: 500_000,
+            was_isolated: true,
+        };
+
+        // Advance until both requests have finished prefill and enter a 2-lane Decode batch.
+        let mut fence = 0u64;
+        let plan = loop {
+            let plan = sched.plan().expect("plan");
+            if plan.kind == ProgramKind::Decode && plan.lanes.len() == 2 {
+                break plan;
+            }
+            fence += 1;
+            assert!(fence <= 8, "did not reach 2-lane Decode batch");
+            sched.commit(&plan, fence).unwrap();
+            let recs: Vec<CompletionRecord> = plan
+                .lanes
+                .iter()
+                .enumerate()
+                .map(|(idx, lane)| {
+                    let v = sched.active_request_stage_view(lane.request_id).unwrap();
+                    let next_tok = if lane.request_id == 1 {
+                        101u32 + v.generated_tokens.len() as u32
+                    } else {
+                        202u32 + v.generated_tokens.len() as u32
+                    };
+                    CompletionRecord {
+                        lane: idx,
+                        generation: lane.generation as i64,
+                        submission_sequence: fence as i64,
+                        consumed_tokens: (v.consumed_tokens + v.generated_tokens.len() + 1) as i64,
+                        generated_tokens: (v.generated_tokens.len() + 1) as i64,
+                        token_id: next_tok as i64,
+                        status: CompletionStatus::Running,
+                        error_code: 0,
+                        emitted_count: 1,
+                        offered_drafts: 0,
+                        accepted_drafts: 0,
+                        copy_offered_mask: 0,
+                        draft_cache_consumed: -1,
+                        verification_width: 1,
+                        tokens: vec![next_tok],
+                    }
+                })
+                .collect();
+            sched.complete(fence, &recs, timing, fence * 1_000).unwrap();
+        };
+
+        assert_eq!(plan.kind, ProgramKind::Decode);
+        assert_eq!(plan.lanes.len(), 2);
+
+        let streams = HashMap::new();
+        let tok = NativeTokenizer::byte_fallback(300, vec![256]);
+        let lane_cap = 4usize;
+
+        let toks = decode_i32s(
+            &encode_value_source_bytes(ValueSource::PromptToken, lane_cap * 4, lane_cap, &plan, &sched, &streams, &tok).unwrap()
+        );
+        let poss = decode_i32s(
+            &encode_value_source_bytes(ValueSource::PromptPosition, lane_cap * 4, lane_cap, &plan, &sched, &streams, &tok).unwrap()
+        );
+        let qlens = decode_i32s(
+            &encode_value_source_bytes(ValueSource::QueryLength, lane_cap * 4, lane_cap, &plan, &sched, &streams, &tok).unwrap()
+        );
+        let conss = decode_i64s(
+            &encode_value_source_bytes(ValueSource::ConsumedTokens, lane_cap * 8, lane_cap, &plan, &sched, &streams, &tok).unwrap()
+        );
+        let seeds = decode_u64s(
+            &encode_value_source_bytes(ValueSource::SamplingSeed, lane_cap * 8, lane_cap, &plan, &sched, &streams, &tok).unwrap()
+        );
+        let ptab = decode_i32s(
+            &encode_value_source_bytes(ValueSource::PageTable, lane_cap * 4 * 4, lane_cap, &plan, &sched, &streams, &tok).unwrap()
+        );
+
+        for (i, lane) in plan.lanes.iter().enumerate() {
+            let v = sched.active_request_stage_view(lane.request_id).unwrap();
+            let exp_tok = *v.generated_tokens.last().unwrap() as i32;
+            let exp_pos = (v.consumed_tokens + v.generated_tokens.len() - 1) as i32;
+            let exp_seed = if lane.request_id == 1 { 111u64 } else { 222u64 };
+            assert_eq!(toks[i], exp_tok);
+            assert_eq!(poss[i], exp_pos);
+            assert_eq!(qlens[i], 1);
+            assert_eq!(conss[i], exp_pos as i64);
+            assert_eq!(seeds[i], exp_seed);
+            for (p, &phys) in v.physical_pages.iter().enumerate() {
+                assert_eq!(ptab[i * 4 + p], phys as i32);
+            }
+        }
+        // Inactive lanes 2 & 3 are properly zeroed / -1 for positions.
+        assert_eq!(&toks[2..], &[0, 0]);
+        assert_eq!(&poss[2..], &[-1, -1]);
+        assert_eq!(&qlens[2..], &[0, 0]);
+        assert_eq!(&conss[2..], &[0, 0]);
+        assert_eq!(&seeds[2..], &[0, 0]);
+        assert!(ptab[8..].iter().all(|&x| x == 0));
+    }
 }

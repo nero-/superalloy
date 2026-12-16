@@ -353,7 +353,7 @@ struct StagedCopy {
     size: u32,
 }
 
-const FRAME_STAGING_BYTES: usize = 64 * 1024;
+const FRAME_STAGING_BYTES: usize = 1024 * 1024;
 
 /// Double-buffered Metal 4 program replay executor owning `NativeModel` and all Metal 4 sync objects.
 pub struct ProgramExecutor {

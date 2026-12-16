@@ -35,5 +35,8 @@ pub use program_format::{
 pub use runtime::{EngineConfig, EngineHandle, InferenceRequest, ModelInfo, StreamEvent};
 pub use scheduler::cost::{CostCatalog, EstimateFreshness, GraphCostKey, DEFAULT_ESTIMATE_TTL_NS};
 pub use scheduler::policy::{PolicyConfig, PolicyPreset, ScheduledPlan, SelectionReason};
-pub use scheduler::{FinishReason, GeneratedBurst, RequestHandle, SchedulerRequest, UsefulWorkScheduler};
+pub use scheduler::{
+    ActiveRequestStageView, FinishReason, GeneratedBurst, RequestHandle, SchedulerRequest,
+    UsefulWorkScheduler,
+};
 pub use server::{build_router, serve};

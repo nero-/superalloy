@@ -2,11 +2,17 @@
 
 Consumes ``grain.catalog`` + authoritative M0 measured M5 Pro roofline rules
 (``research/m0-m5pro-roofline.md``):
-- Native OCP MXFP4: ``qmv4_mxfp4`` at ``M <= M_cross``; ``act_prescale_half``
+- Native OCP MXFP4: ``qmv4_mxfp4`` at ``M <= M_cross`` (274.5 GB/s M1 end-to-end
+  36-layer C1 decode roofline; 352.8 GB/s isolated); ``act_prescale_half``
   (per-row 2^e ``bfloat -> half``) + ``gemm_mxfp4_a16_inline`` at prefill
   (23.64 net TF, beating W4A4 by +35.6% at higher precision).
 - Signed INT4 g64 QA8: ``qmv4_qa8`` at ``M <= M_cross`` (275.1 GB/s = 92.3% UMA peak);
-  ``gemm_bf16_int4_tgdequant`` at prefill (25.58 net TF, 4x faster than g64-looped QA8).
+  ``gemm_bf16_int4_tgdequant`` at prefill (25.58 net TF) or optional staged
+  TG-``int8`` NAX ``gemm_qa8_tgi8`` (``prefer_qa8_tgi8=True``).
+- Long-K W8A8 INT8: ``qmv8_int8`` at ``M <= m_cross_int8``; ``act_quant_int8_per_row``
+  + ``gemm_w8a8_int8`` at prefill (63.84 TOPS native 2x Apple10 NAX).
+- Progressive Long-K W4A8 (PQA8): ``qmv4_pqa8`` at ``M <= m_cross_pqa8``;
+  ``act_quant_int8_per_row`` + ``gemm_w4a8_longk`` at prefill.
 - BF16: ``gemm_bf16`` (32.63 TF).
 - Step submission default: ``direct_cb_split_250`` (129.8 us encode, 24.4 us GPU gap,
   lowest GPU step latency in M0.4 shootout).
@@ -72,12 +78,19 @@ class DeviceProfile:
     bw_write_gbps: float = 252.4
     bf16_tflops: float = 32.63
     int8_tops: float = 63.84
+    w8a8_int8_tops: float = 48.70
     mxfp4_a16_inline_tflops: float = 23.64
     bf16_int4_tgd_tflops: float = 25.58
+    qa8_tgi8_tops: float = 25.88
+    pqa8_longk_tops: float = 44.67
     qmv4_qa8_gbps: float = 275.1
-    qmv4_mxfp4_gbps: float = 105.9
+    qmv4_mxfp4_gbps: float = 274.5
+    qmv8_int8_gbps: float = 270.0
+    qmv4_pqa8_gbps: float = 274.5
     m_cross_mxfp4: int = 4
     m_cross_qa8: int = 4
+    m_cross_int8: int = 8
+    m_cross_pqa8: int = 8
     submission: SubmissionPolicy = SubmissionPolicy()
 
     @property
@@ -96,10 +109,20 @@ class DeviceProfile:
             "recommended_working_set_bytes": self.recommended_working_set_bytes,
             "bw_read_gbps": self.bw_read_gbps,
             "bf16_tflops": self.bf16_tflops,
+            "int8_tops": self.int8_tops,
+            "w8a8_int8_tops": self.w8a8_int8_tops,
             "mxfp4_a16_inline_tflops": self.mxfp4_a16_inline_tflops,
             "bf16_int4_tgd_tflops": self.bf16_int4_tgd_tflops,
+            "qa8_tgi8_tops": self.qa8_tgi8_tops,
+            "pqa8_longk_tops": self.pqa8_longk_tops,
+            "qmv4_qa8_gbps": self.qmv4_qa8_gbps,
+            "qmv4_mxfp4_gbps": self.qmv4_mxfp4_gbps,
+            "qmv8_int8_gbps": self.qmv8_int8_gbps,
+            "qmv4_pqa8_gbps": self.qmv4_pqa8_gbps,
             "m_cross_mxfp4": self.m_cross_mxfp4,
             "m_cross_qa8": self.m_cross_qa8,
+            "m_cross_int8": self.m_cross_int8,
+            "m_cross_pqa8": self.m_cross_pqa8,
             "submission_mode": self.submission.mode,
             "ops_per_cb_split": self.submission.ops_per_cb_split,
         }
@@ -187,6 +210,7 @@ class KernelTacticSelector:
         n: int,
         k: int,
         force_qa8_int8: bool = False,
+        prefer_qa8_tgi8: bool = False,
     ) -> TacticSelection:
         """Select optimal linear kernel + prepass for ``(precision, M, N, K)``."""
         if m <= 0 or n <= 0 or k <= 0:
@@ -288,6 +312,26 @@ class KernelTacticSelector:
                     tile=(tm, tn),
                     reason="Explicit force_qa8_int8: act_quant_int8_g64 + gemm_qa8",
                 )
+            if prefer_qa8_tgi8:
+                entry = f"gemm_qa8_tgi8_{tm}x{tn}"
+                self._verify_in_catalog("gemm_qa8_tgi8", entry)
+                self._verify_in_catalog("act_quant_int8_g64", "act_quant_int8_g64")
+                return TacticSelection(
+                    kernel_name="gemm_qa8_tgi8",
+                    entry_point=entry,
+                    grid=(_div_ceil(n, tn), _div_ceil(m, tm), 1),
+                    tg=(128, 1, 1),
+                    required_threads_per_threadgroup=128,
+                    prepass_kernel="act_quant_int8_g64",
+                    prepass_entry_point="act_quant_int8_g64",
+                    prepass_grid=(_div_ceil(k, 64), m, 1),
+                    prepass_tg=(128, 1, 1),
+                    tile=(tm, tn),
+                    reason=(
+                        f"M={m} > M_cross({self.profile.m_cross_qa8}): staged TG-int8 NAX "
+                        f"act_quant_int8_g64 + gemm_qa8_tgi8 ({tm}x{tn})"
+                    ),
+                )
             entry = f"gemm_bf16_int4_tgdequant_{tm}x{tn}"
             self._verify_in_catalog("gemm_bf16_int4", entry)
             return TacticSelection(
@@ -300,6 +344,76 @@ class KernelTacticSelector:
                 reason=(
                     f"M={m} > M_cross({self.profile.m_cross_qa8}): M0-optimal bf16_int4_tgd "
                     f"(25.58 net TF vs 8.93 g64-looped QA8)"
+                ),
+            )
+
+        if prec in ("w8a8_int8", "int8"):
+            if m <= self.profile.m_cross_int8:
+                bm = _select_qmv_bm(m)
+                entry = f"qmv8_int8_bm{bm}"
+                self._verify_in_catalog("qmv8_int8", entry)
+                return TacticSelection(
+                    kernel_name="qmv8_int8",
+                    entry_point=entry,
+                    grid=(_div_ceil(n, 4), _div_ceil(m, bm), 1),
+                    tg=(128, 1, 1),
+                    required_threads_per_threadgroup=128,
+                    tile=(bm, 4),
+                    reason=f"M={m} <= M_cross({self.profile.m_cross_int8}): BW-bound qmv8_int8",
+                )
+            tm, tn = _select_matmul_tile(m, "w8a8_int8")
+            entry = f"gemm_w8a8_int8_{tm}x{tn}"
+            self._verify_in_catalog("gemm_w8a8_int8", entry)
+            self._verify_in_catalog("act_quant_int8_per_row", "act_quant_int8_per_row")
+            return TacticSelection(
+                kernel_name="gemm_w8a8_int8",
+                entry_point=entry,
+                grid=(_div_ceil(n, tn), _div_ceil(m, tm), 1),
+                tg=(128, 1, 1),
+                required_threads_per_threadgroup=128,
+                prepass_kernel="act_quant_int8_per_row",
+                prepass_entry_point="act_quant_int8_per_row",
+                prepass_grid=(m, 1, 1),
+                prepass_tg=(256, 1, 1),
+                tile=(tm, tn),
+                reason=(
+                    f"M={m} > M_cross({self.profile.m_cross_int8}): long-K W8A8 INT8 "
+                    f"act_quant_int8_per_row + gemm_w8a8_int8 ({tm}x{tn}, 63.84 TOPS Apple10 NAX)"
+                ),
+            )
+
+        if prec == "pqa8":
+            if m <= self.profile.m_cross_pqa8:
+                bm = _select_qmv_bm(m)
+                entry = f"qmv4_pqa8_bm{bm}"
+                self._verify_in_catalog("qmv4_pqa8", entry)
+                return TacticSelection(
+                    kernel_name="qmv4_pqa8",
+                    entry_point=entry,
+                    grid=(_div_ceil(n, 4), _div_ceil(m, bm), 1),
+                    tg=(128, 1, 1),
+                    required_threads_per_threadgroup=128,
+                    tile=(bm, 4),
+                    reason=f"M={m} <= M_cross({self.profile.m_cross_pqa8}): BW-bound qmv4_pqa8",
+                )
+            tm, tn = _select_matmul_tile(m, "pqa8")
+            entry = f"gemm_w4a8_longk_{tm}x{tn}"
+            self._verify_in_catalog("gemm_w4a8_longk", entry)
+            self._verify_in_catalog("act_quant_int8_per_row", "act_quant_int8_per_row")
+            return TacticSelection(
+                kernel_name="gemm_w4a8_longk",
+                entry_point=entry,
+                grid=(_div_ceil(n, tn), _div_ceil(m, tm), 1),
+                tg=(128, 1, 1),
+                required_threads_per_threadgroup=128,
+                prepass_kernel="act_quant_int8_per_row",
+                prepass_entry_point="act_quant_int8_per_row",
+                prepass_grid=(m, 1, 1),
+                prepass_tg=(256, 1, 1),
+                tile=(tm, tn),
+                reason=(
+                    f"M={m} > M_cross({self.profile.m_cross_pqa8}): progressive W4A8 PQA8 "
+                    f"act_quant_int8_per_row + gemm_w4a8_longk ({tm}x{tn})"
                 ),
             )
 

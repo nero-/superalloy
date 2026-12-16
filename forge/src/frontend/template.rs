@@ -1,7 +1,8 @@
 //! Digest-verified `minijinja` chat-template renderer with exact message/prompt endpoint
 //! token-cut mapping (never splitting mid-BPE or mid-UTF-8).
 
-use minijinja::{context, Environment};
+use minijinja::value::{from_args, ValueKind};
+use minijinja::{context, Environment, Error, ErrorKind, State, Value};
 use serde::{Deserialize, Serialize};
 use superalloy_ingot::AuthorizedCore;
 use superalloy_temper::RetentionRole;
@@ -13,6 +14,255 @@ const DEFAULT_CHAT_TEMPLATE: &str = r#"{% for message in messages %}<|im_start|>
 {{ message.content }}<|im_end|>
 {% endfor %}{% if add_generation_prompt %}<|im_start|>assistant
 {% endif %}"#;
+
+fn pycompat_unknown_method(
+    _state: &State,
+    value: &Value,
+    method: &str,
+    args: &[Value],
+) -> Result<Value, Error> {
+    if let Some(s) = value.as_str() {
+        return match method {
+            "startswith" => {
+                let (prefix,): (Value,) = from_args(args)?;
+                if let Some(p) = prefix.as_str() {
+                    Ok(Value::from(s.starts_with(p)))
+                } else if prefix.kind() == ValueKind::Seq {
+                    let mut matched = false;
+                    for item in prefix.try_iter()? {
+                        if let Some(p) = item.as_str() {
+                            if s.starts_with(p) {
+                                matched = true;
+                                break;
+                            }
+                        }
+                    }
+                    Ok(Value::from(matched))
+                } else {
+                    Err(Error::new(
+                        ErrorKind::InvalidOperation,
+                        "startswith() argument must be str or sequence of str",
+                    ))
+                }
+            }
+            "endswith" => {
+                let (suffix,): (Value,) = from_args(args)?;
+                if let Some(p) = suffix.as_str() {
+                    Ok(Value::from(s.ends_with(p)))
+                } else if suffix.kind() == ValueKind::Seq {
+                    let mut matched = false;
+                    for item in suffix.try_iter()? {
+                        if let Some(p) = item.as_str() {
+                            if s.ends_with(p) {
+                                matched = true;
+                                break;
+                            }
+                        }
+                    }
+                    Ok(Value::from(matched))
+                } else {
+                    Err(Error::new(
+                        ErrorKind::InvalidOperation,
+                        "endswith() argument must be str or sequence of str",
+                    ))
+                }
+            }
+            "strip" => {
+                let (chars,): (Option<&str>,) = from_args(args)?;
+                let out = match chars {
+                    Some(c) => s.trim_matches(|ch| c.contains(ch)),
+                    None => s.trim(),
+                };
+                Ok(Value::from(out))
+            }
+            "lstrip" => {
+                let (chars,): (Option<&str>,) = from_args(args)?;
+                let out = match chars {
+                    Some(c) => s.trim_start_matches(|ch| c.contains(ch)),
+                    None => s.trim_start(),
+                };
+                Ok(Value::from(out))
+            }
+            "rstrip" => {
+                let (chars,): (Option<&str>,) = from_args(args)?;
+                let out = match chars {
+                    Some(c) => s.trim_end_matches(|ch| c.contains(ch)),
+                    None => s.trim_end(),
+                };
+                Ok(Value::from(out))
+            }
+            "split" => {
+                let (sep, maxsplit): (Option<&str>, Option<isize>) = from_args(args)?;
+                let parts: Vec<Value> = match (sep, maxsplit) {
+                    (None, None) | (None, Some(-1)) => {
+                        s.split_whitespace().map(Value::from).collect()
+                    }
+                    (None, Some(n)) if n >= 0 => {
+                        let mut res = Vec::new();
+                        let mut rest = s.trim_start();
+                        for _ in 0..n {
+                            if let Some(idx) = rest.find(char::is_whitespace) {
+                                res.push(Value::from(&rest[..idx]));
+                                rest = rest[idx..].trim_start();
+                            } else {
+                                break;
+                            }
+                        }
+                        if !rest.is_empty() {
+                            res.push(Value::from(rest));
+                        }
+                        res
+                    }
+                    (Some(sep), None) | (Some(sep), Some(-1)) => {
+                        s.split(sep).map(Value::from).collect()
+                    }
+                    (Some(sep), Some(n)) if n >= 0 => {
+                        s.splitn((n as usize) + 1, sep).map(Value::from).collect()
+                    }
+                    _ => s.split_whitespace().map(Value::from).collect(),
+                };
+                Ok(Value::from(parts))
+            }
+            "rsplit" => {
+                let (sep, maxsplit): (Option<&str>, Option<isize>) = from_args(args)?;
+                let mut parts: Vec<Value> = match (sep, maxsplit) {
+                    (None, None) | (None, Some(-1)) => {
+                        s.split_whitespace().map(Value::from).collect()
+                    }
+                    (Some(sep), None) | (Some(sep), Some(-1)) => {
+                        s.split(sep).map(Value::from).collect()
+                    }
+                    (Some(sep), Some(n)) if n >= 0 => {
+                        let mut v: Vec<Value> =
+                            s.rsplitn((n as usize) + 1, sep).map(Value::from).collect();
+                        v.reverse();
+                        v
+                    }
+                    _ => s.split_whitespace().map(Value::from).collect(),
+                };
+                if sep.is_none() {
+                    if let Some(n) = maxsplit {
+                        if n >= 0 && parts.len() > (n as usize) + 1 {
+                            let head_count = parts.len() - (n as usize);
+                            let head: String = parts[..head_count]
+                                .iter()
+                                .filter_map(|v| v.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            let mut combined = vec![Value::from(head)];
+                            combined.extend(parts.drain(head_count..));
+                            parts = combined;
+                        }
+                    }
+                }
+                Ok(Value::from(parts))
+            }
+            "replace" => {
+                let (old, new, count): (&str, &str, Option<usize>) = from_args(args)?;
+                let out = match count {
+                    Some(n) => s.replacen(old, new, n),
+                    None => s.replace(old, new),
+                };
+                Ok(Value::from(out))
+            }
+            "lower" => {
+                let (): () = from_args(args)?;
+                Ok(Value::from(s.to_lowercase()))
+            }
+            "upper" => {
+                let (): () = from_args(args)?;
+                Ok(Value::from(s.to_uppercase()))
+            }
+            "title" => {
+                let (): () = from_args(args)?;
+                let mut out = String::with_capacity(s.len());
+                let mut cap = true;
+                for ch in s.chars() {
+                    if ch.is_alphabetic() {
+                        if cap {
+                            for u in ch.to_uppercase() {
+                                out.push(u);
+                            }
+                            cap = false;
+                        } else {
+                            for l in ch.to_lowercase() {
+                                out.push(l);
+                            }
+                        }
+                    } else {
+                        out.push(ch);
+                        cap = true;
+                    }
+                }
+                Ok(Value::from(out))
+            }
+            "find" => {
+                let (sub,): (&str,) = from_args(args)?;
+                let pos = s.find(sub).map(|i| i as isize).unwrap_or(-1);
+                Ok(Value::from(pos))
+            }
+            "count" => {
+                let (sub,): (&str,) = from_args(args)?;
+                Ok(Value::from(s.matches(sub).count()))
+            }
+            "join" => {
+                let (iter,): (Value,) = from_args(args)?;
+                let mut parts = Vec::new();
+                for item in iter.try_iter()? {
+                    parts.push(item.to_string());
+                }
+                Ok(Value::from(parts.join(s)))
+            }
+            _ => Err(Error::from(ErrorKind::UnknownMethod)),
+        };
+    }
+
+    if value.kind() == ValueKind::Map {
+        return match method {
+            "get" => {
+                let (key, default): (Value, Option<Value>) = from_args(args)?;
+                match value.get_item(&key) {
+                    Ok(v) if !v.is_undefined() => Ok(v),
+                    _ => Ok(default.unwrap_or(Value::from(()))),
+                }
+            }
+            "keys" => {
+                let (): () = from_args(args)?;
+                let keys: Vec<Value> = value.try_iter()?.collect();
+                Ok(Value::from(keys))
+            }
+            "values" => {
+                let (): () = from_args(args)?;
+                let mut vals = Vec::new();
+                for k in value.try_iter()? {
+                    vals.push(value.get_item(&k)?);
+                }
+                Ok(Value::from(vals))
+            }
+            "items" => {
+                let (): () = from_args(args)?;
+                let mut pairs = Vec::new();
+                for k in value.try_iter()? {
+                    let v = value.get_item(&k)?;
+                    pairs.push(Value::from(vec![k, v]));
+                }
+                Ok(Value::from(pairs))
+            }
+            _ => Err(Error::from(ErrorKind::UnknownMethod)),
+        };
+    }
+
+    Err(Error::from(ErrorKind::UnknownMethod))
+}
+
+fn build_jinja_env() -> Environment<'static> {
+    let mut env = Environment::new();
+    env.set_unknown_method_callback(pycompat_unknown_method);
+    env.add_function("raise_exception", |msg: String| -> Result<String, Error> {
+        Err(Error::new(ErrorKind::InvalidOperation, msg))
+    });
+    env
+}
 
 /// Normalized chat message consumed by [`ChatTemplate`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,7 +315,7 @@ impl ChatTemplate {
 
     pub fn new(source: String) -> Result<Self, ForgeError> {
         // Validate template compiles upfront at load time.
-        let mut env = Environment::new();
+        let mut env = build_jinja_env();
         env.add_template("chat", &source).map_err(|e| {
             ForgeError::Frontend(format!("invalid chat template: {e}"))
         })?;
@@ -78,7 +328,7 @@ impl ChatTemplate {
         tools: Option<&serde_json::Value>,
         add_generation_prompt: bool,
     ) -> Result<String, ForgeError> {
-        let mut env = Environment::new();
+        let mut env = build_jinja_env();
         env.add_template("chat", &self.source).map_err(|e| {
             ForgeError::Frontend(format!("chat template compile error: {e}"))
         })?;
@@ -143,5 +393,63 @@ impl ChatTemplate {
             tokens: full_tokens,
             message_cuts: cuts,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hf_chat_template_pycompat_methods() {
+        let chatml_template = r#"{%- set ns = namespace(multi_step_tool=true, last_query_index=messages|length - 1) %}
+{%- for message in messages[::-1] %}
+    {%- set index = (messages|length - 1) - loop.index0 %}
+    {%- if ns.multi_step_tool and message.role == "user" and message.content is string and not(message.content.startswith('<tool_response>') and message.content.endswith('</tool_response>')) %}
+        {%- set ns.multi_step_tool = false %}
+        {%- set ns.last_query_index = index %}
+    {%- endif %}
+{%- endfor %}
+{%- for message in messages %}
+    {%- if message.role == "user" %}
+        {{- '<|im_start|>user\n' + message.content.strip() + '<|im_end|>\n' }}
+    {%- elif message.role == "assistant" %}
+        {%- set content = message.content %}
+        {%- if '</think>' in content %}
+            {%- set reasoning = content.split('</think>')[0].rstrip('\n').split('<think>')[-1].lstrip('\n') %}
+            {%- set answer = content.split('</think>')[-1].lstrip('\n') %}
+            {{- '<|im_start|>assistant\n<think>\n' + reasoning.strip('\n') + '\n</think>\n\n' + answer + '<|im_end|>\n' }}
+        {%- else %}
+            {{- '<|im_start|>assistant\n' + content + '<|im_end|>\n' }}
+        {%- endif %}
+    {%- endif %}
+{%- endfor %}
+{%- if add_generation_prompt %}{{- '<|im_start|>assistant\n' }}{%- endif %}"#;
+
+        let tmpl = ChatTemplate::new(chatml_template.to_string()).expect("compile hf template");
+        let msgs = vec![
+            ChatMessage {
+                role: "user".into(),
+                content: "  Explain 2+2  ".into(),
+                name: None,
+                tool_call_id: None,
+            },
+            ChatMessage {
+                role: "assistant".into(),
+                content: "<think>\n2+2 is 4\n</think>\n\nIt equals 4.".into(),
+                name: None,
+                tool_call_id: None,
+            },
+            ChatMessage {
+                role: "user".into(),
+                content: "And 3+3?".into(),
+                name: None,
+                tool_call_id: None,
+            },
+        ];
+        let rendered = tmpl.render(&msgs, None, true).expect("render hf template");
+        assert!(rendered.contains("<|im_start|>user\nExplain 2+2<|im_end|>\n"));
+        assert!(rendered.contains("<think>\n2+2 is 4\n</think>\n\nIt equals 4.<|im_end|>\n"));
+        assert!(rendered.ends_with("<|im_start|>assistant\n"));
     }
 }

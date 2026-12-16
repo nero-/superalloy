@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::Duration;
 
 use superalloy_ingot::proto::{GraphContract, ProgramKind};
+use superalloy_ingot::ResolvedSamplingRequest;
 use superalloy_temper::{
     CheckpointId, CheckpointPayload, Fence, HostHit, HostStore, OffloadIdentity, PageId,
     PrefixCheckpointTree, PrefixHistory, RequestId as TemperRequestId, RestoreTicketPool,
@@ -49,9 +50,24 @@ pub struct SchedulerRequest {
     pub prompt_tokens: Vec<u32>,
     pub max_output_tokens: usize,
     pub seed: u64,
+    pub sampling: Option<ResolvedSamplingRequest>,
     pub constrained: bool,
     pub has_host_stops: bool,
     pub arrival_ns: u64,
+}
+
+/// Read-only snapshot of an active resident request used by host-to-GPU input staging.
+#[derive(Debug, Clone)]
+pub struct ActiveRequestStageView {
+    pub prompt_tokens: Vec<u32>,
+    pub consumed_tokens: usize,
+    pub generated_tokens: Vec<u32>,
+    pub physical_pages: Vec<u32>,
+    pub max_output_tokens: usize,
+    pub temperature: f32,
+    pub top_p: f32,
+    pub top_k: u32,
+    pub seed: u64,
 }
 
 /// Per-request completed token burst emitted by [`UsefulWorkScheduler::complete`].
@@ -81,6 +97,7 @@ struct ResidentRequest {
     generated_tokens: Vec<u32>,
     max_output_tokens: usize,
     seed: u64,
+    sampling: Option<ResolvedSamplingRequest>,
     consumed_tokens: usize,
     constrained: bool,
     has_host_stops: bool,
@@ -506,6 +523,7 @@ impl UsefulWorkScheduler {
                 generated_tokens: Vec::new(),
                 max_output_tokens: waiting_item.req.max_output_tokens,
                 seed: waiting_item.req.seed,
+                sampling: waiting_item.req.sampling,
                 consumed_tokens: resident_consumed as usize,
                 constrained: waiting_item.req.constrained,
                 has_host_stops: waiting_item.req.has_host_stops,
@@ -678,6 +696,7 @@ impl UsefulWorkScheduler {
                 prompt_tokens: full_prompt,
                 max_output_tokens: remaining_budget.max(1),
                 seed: derived_seed,
+                sampling: r.sampling,
                 constrained: r.constrained,
                 has_host_stops: r.has_host_stops,
                 arrival_ns: self.now_ns,
@@ -1161,6 +1180,39 @@ impl UsefulWorkScheduler {
     /// Read the active handle on `slot`.
     pub fn resident_handle(&self, slot: usize) -> Option<RequestHandle> {
         self.resident.get(&slot).map(|r| r.handle)
+    }
+
+    /// Read a lightweight staging snapshot of an active resident request by `request_id`.
+    ///
+    /// `physical_pages` are returned in logical page order (pinned prefix checkpoint chain
+    /// followed by the request's owned execution pages).
+    pub fn active_request_stage_view(&self, request_id: u64) -> Option<ActiveRequestStageView> {
+        let r = self
+            .resident
+            .values()
+            .find(|r| r.handle.id == request_id)?;
+        let mut physical_pages = Vec::new();
+        if let Some(cid) = r.pinned_checkpoint {
+            if let Ok(chain) = self.prefix_tree.full_page_chain(cid) {
+                physical_pages.extend(chain.into_iter().map(|p| p.0));
+            }
+        }
+        physical_pages.extend(r.owned_pages.iter().map(|p| p.0));
+        let (temperature, top_p, top_k) = r
+            .sampling
+            .map(|s| (s.temperature, s.top_p, s.top_k.max(0) as u32))
+            .unwrap_or((1.0, 1.0, 0));
+        Some(ActiveRequestStageView {
+            prompt_tokens: r.prompt_tokens.clone(),
+            consumed_tokens: r.consumed_tokens,
+            generated_tokens: r.generated_tokens.clone(),
+            physical_pages,
+            max_output_tokens: r.max_output_tokens,
+            temperature,
+            top_p,
+            top_k,
+            seed: r.seed,
+        })
     }
 
     fn release_resident_resources(&mut self, r: &ResidentRequest, fence: Fence) {

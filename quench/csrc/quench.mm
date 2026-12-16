@@ -1413,17 +1413,17 @@ extern "C" QuenchStatus quench_submit_program(
             for (size_t op_i = op_begin; op_i < op_end; ++op_i) {
                 const QuenchOpDesc& op = ops[op_i];
 
-                if (op.barrier_before != QUENCH_BARRIER_NONE) {
+                if (op_i == op_begin && cb_idx > 0) {
+                    // Any continuation CB in a split step can depend on writes from earlier ops in
+                    // the preceding CB even when ops[op_begin].barrier_before == NONE.
+                    [enc barrierAfterQueueStages:all_compute_stages
+                                    beforeStages:all_compute_stages
+                               visibilityOptions:MTL4VisibilityOptionDevice];
+                } else if (op.barrier_before != QUENCH_BARRIER_NONE) {
                     const MTL4VisibilityOptions vis = map_barrier_visibility(op.barrier_before);
-                    if (op_i == op_begin && cb_idx > 0) {
-                        [enc barrierAfterQueueStages:all_compute_stages
-                                        beforeStages:all_compute_stages
-                                   visibilityOptions:vis];
-                    } else {
-                        [enc barrierAfterEncoderStages:all_compute_stages
-                                   beforeEncoderStages:all_compute_stages
-                                     visibilityOptions:vis];
-                    }
+                    [enc barrierAfterEncoderStages:all_compute_stages
+                               beforeEncoderStages:all_compute_stages
+                                 visibilityOptions:vis];
                 }
 
                 const size_t bind_start = static_cast<size_t>(op.arg_offset);
