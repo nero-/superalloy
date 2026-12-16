@@ -5,8 +5,8 @@
 external recipe packages or implements model-specific operator logic.
 """
 
-from smelt import cli, components, direct, preparation
+from smelt import cli, components, direct, preparation, quant
 from smelt.components import FORGE_ABI_MODULES
 
-__all__ = ["FORGE_ABI_MODULES", "cli", "components", "direct", "preparation"]
+__all__ = ["FORGE_ABI_MODULES", "cli", "components", "direct", "preparation", "quant"]
 __version__ = "0.1.0"

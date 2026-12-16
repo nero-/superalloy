@@ -450,32 +450,52 @@ class KernelTacticSelector:
         """Select adaptive paged/flash GQA attention kernel for ``total_query_tokens``."""
         if total_query_tokens <= 0 or num_q_heads <= 0 or head_dim <= 0:
             raise ValueError("Attention dimensions must be positive")
-        kv_suffix = kv_precision.lower()
+        kv_suffix = kv_precision.strip().lower()
+        if kv_suffix == "4o6kv":
+            kv_suffix = "4o6"
+        if kv_suffix not in ("bf16", "fp8", "4o6", "int8"):
+            raise ValueError(
+                f"Unsupported KV cache precision: {kv_precision!r} "
+                f"(expected one of 'bf16', 'fp8', '4o6', 'int8')"
+            )
+        if kv_suffix == "4o6" and head_dim % 16 != 0:
+            raise ValueError(
+                f"4o6kv requires head_dim divisible by block size 16, got head_dim={head_dim}"
+            )
         if not is_mixed and total_query_tokens == 1:
+            entry = f"paged_decode_{kv_suffix}"
+            if kv_suffix in ("bf16", "fp8"):
+                self._verify_in_catalog("paged_decode", entry)
             return TacticSelection(
                 kernel_name="paged_decode",
-                entry_point=f"paged_decode_{kv_suffix}_d{head_dim}",
+                entry_point=entry,
                 grid=(num_q_heads, 1, 1),
                 tg=(128, 1, 1),
                 required_threads_per_threadgroup=128,
-                reason="M=1 decode: split-KV paged_decode",
+                reason=f"M=1 decode ({kv_suffix} KV): split-KV {entry}",
             )
         if is_mixed or total_query_tokens < 256:
+            entry = f"paged_extend_{kv_suffix}"
+            if kv_suffix in ("bf16", "fp8"):
+                self._verify_in_catalog("paged_extend", entry)
             return TacticSelection(
                 kernel_name="paged_extend",
-                entry_point=f"paged_extend_{kv_suffix}_d{head_dim}",
+                entry_point=entry,
                 grid=(num_q_heads, _div_ceil(total_query_tokens, 8), 1),
                 tg=(128, 1, 1),
                 required_threads_per_threadgroup=128,
-                reason=f"M={total_query_tokens} (< 256 or mixed): zero-gather paged_extend",
+                reason=f"M={total_query_tokens} (< 256 or mixed, {kv_suffix} KV): zero-gather {entry}",
             )
+        entry = f"flash_prefill_nax_{kv_suffix}"
+        if kv_suffix in ("bf16", "fp8"):
+            self._verify_in_catalog("flash_prefill_nax", entry)
         return TacticSelection(
             kernel_name="flash_prefill_nax",
-            entry_point=f"flash_prefill_nax_{kv_suffix}_d{head_dim}",
+            entry_point=entry,
             grid=(num_q_heads, _div_ceil(total_query_tokens, 64), 1),
             tg=(128, 1, 1),
             required_threads_per_threadgroup=128,
-            reason=f"M={total_query_tokens} >= 256: fused NAX flash_prefill_nax",
+            reason=f"M={total_query_tokens} >= 256 ({kv_suffix} KV): fused NAX {entry}",
         )
 
 

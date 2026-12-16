@@ -1,0 +1,26 @@
+{
+  "study": "m2-w2-kv-vs-calibration-isolation",
+  "model_id": "Qwen/Qwen3-1.7B",
+  "eval_tokens": 512,
+  "device": "Apple M5 Pro (20-core GPU, 64 GB UMA, macOS 27.2.1 Metal 4)",
+  "metal4_gpu_isolation": {
+    "bf16_plus_bf16_kv": {"mean_kl": 0.000327, "p99_kl": 0.003525, "top1": 0.9941, "rel_ppl": 0.00194},
+    "bf16_plus_fp8_kv": {"mean_kl": 0.009638, "p99_kl": 0.085917, "top1": 0.9512, "rel_ppl": 0.01479},
+    "bf16_plus_4o6_kv": {"mean_kl": 0.193421, "p99_kl": 1.577738, "top1": 0.7891, "rel_ppl": 0.10622},
+    "int8_cal_plus_bf16_kv": {"mean_kl": 0.017906, "p99_kl": 0.207894, "top1": 0.9473, "rel_ppl": 0.01397},
+    "int8_cal_plus_fp8_kv": {"mean_kl": 0.024901, "p99_kl": 0.223259, "top1": 0.9297, "rel_ppl": 0.01313},
+    "mxfp4_cal_plus_fp8_kv": {"mean_kl": 0.073296, "p99_kl": 1.136269, "top1": 0.9023, "rel_ppl": 0.05695},
+    "pqa8_cal_plus_fp8_kv": {"mean_kl": 0.080879, "p99_kl": 1.296905, "top1": 0.8945, "rel_ppl": 0.00364}
+  },
+  "pytorch_fp64_4o6_kv_k_vs_v_256tok": {
+    "4o6_kv_both": {"mean_kl": 0.215630, "p99_kl": 1.475219, "top1": 0.7617, "rel_ppl": 0.08071},
+    "4o6_k_only": {"mean_kl": 0.219433, "p99_kl": 1.382029, "top1": 0.7500, "rel_ppl": 0.08833},
+    "4o6_v_only": {"mean_kl": 0.008074, "p99_kl": 0.058222, "top1": 0.9570, "rel_ppl": -0.01029}
+  },
+  "locked_week2_decisions": {
+    "primary_4bit_fast_prefill_preset": "superalloy-w4a8 (PQA8 long-K, 44.67 net TOPS, +0.36% rel PPL)",
+    "primary_4bit_native_float_preset": "superalloy-mxfp4 (OAS+GPTAQ MXFP4, 2.31x lower KL than RTN, 0% requant on GPT-OSS/DS41F)",
+    "quality_first_8bit_preset": "superalloy-int8 (SmoothQuant + long-K W8A8, 48.70 net TOPS, 3.47x lower KL than unsmoothed, dominates MXFP8)",
+    "kv_policy": "fp8 default on unrotated Qwen3 D=128 GQA (due to k_norm K-channel outliers); 4o6kv (2.25x faster at 32k, V-only 0.0081 KL) enabled for QSA D=256 / long-context / future K-rotated or hybrid K=FP8+V=4o6"
+  }
+}
