@@ -1,0 +1,1337 @@
+{
+  "project": "/Users/jg/Code/superalloy/research/mac-quantization-strategy",
+  "generated": "2026-12-16T11:54:26Z",
+  "network": true,
+  "counts": {
+    "VERIFIED": 14,
+    "EXISTENCE_ONLY": 18,
+    "MISMATCH": 0,
+    "FAILED": 44,
+    "SKIPPED": 7
+  },
+  "counts_included": {
+    "VERIFIED": 13,
+    "EXISTENCE_ONLY": 13,
+    "MISMATCH": 0,
+    "FAILED": 37,
+    "SKIPPED": 7
+  },
+  "results": [
+    {
+      "id": "S1",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2211.10438v7",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S2",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2404.00456v2",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S3",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2405.04532v3",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S4",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2405.16406v4",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S5",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2410.09426v4",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S6",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2406.01721v3",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S7",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2501.13987v1",
+      "returned": {
+        "title": "OstQuant: Refining Large Language Model Quantization with Orthogonal and Scaling Transformations for Better Distribution Fitting",
+        "year": "2025"
+      },
+      "verdict": "VERIFIED",
+      "detail": "title and year agree with arXiv",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "VERIFIED",
+          "detail": "title and year agree with arXiv"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S8",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2406.00800v2",
+      "returned": {
+        "title": "MagR: Weight Magnitude Reduction for Enhancing Post-Training Quantization",
+        "year": "2024"
+      },
+      "verdict": "VERIFIED",
+      "detail": "title and year agree with arXiv",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "VERIFIED",
+          "detail": "title and year agree with arXiv"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S9",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2310.19102v3",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S10",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2310.10537v3",
+      "returned": {
+        "title": "Microscaling Data Formats for Deep Learning",
+        "year": "2023"
+      },
+      "verdict": "VERIFIED",
+      "detail": "title and year agree with arXiv",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "VERIFIED",
+          "detail": "title and year agree with arXiv"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S11",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2509.23202v3",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S12",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2512.02010v5",
+      "returned": {
+        "title": "Four Over Six: More Accurate NVFP4 Quantization with Adaptive Block Scaling",
+        "year": "2025"
+      },
+      "verdict": "VERIFIED",
+      "detail": "title and year agree with arXiv",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "VERIFIED",
+          "detail": "title and year agree with arXiv"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S13",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2603.08713v1",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S14",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2611.32873v1",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S15",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2601.20088v3",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S16",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2504.02692v3",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S17",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2502.02631v2",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S18",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2505.14669v4",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S19",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2508.02343v2",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S20",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2612.04850v2",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S21",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2306.00978v6",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S22",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2210.17323v2",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S23",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2402.04396v2",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S24",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2406.11235v4",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S25",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2401.06118v4",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S26",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2402.17764v1",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S27",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2506.13329v3",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S28",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2505.05799v1",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S29",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2410.06270v2",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S30",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2609.04098v1",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S31",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2611.23388v1",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S32",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2503.22879v4",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S33",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2410.11305v3",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S34",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2604.13440v1",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S35",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2611.38968v1",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S36",
+      "included": true,
+      "resolver": "url",
+      "url": "file:///Users/jg/Code/superalloy/research/m0-m5pro-roofline.json",
+      "verdict": "SKIPPED",
+      "detail": "not an absolute http(s) URL"
+    },
+    {
+      "id": "S37",
+      "included": true,
+      "resolver": "url",
+      "url": "file:///Users/jg/Code/superalloy/research/m1-stage0-qualification.json",
+      "verdict": "SKIPPED",
+      "detail": "not an absolute http(s) URL"
+    },
+    {
+      "id": "S38",
+      "included": true,
+      "resolver": "url",
+      "url": "file:///Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/System/Library/Frameworks/MetalPerformancePrimitives.framework/Headers/MPPTensorOpsMatMul2d.h",
+      "verdict": "SKIPPED",
+      "detail": "not an absolute http(s) URL"
+    },
+    {
+      "id": "S39",
+      "included": true,
+      "resolver": "url",
+      "url": "file:///Users/jg/Code/superalloy/PLAN.md",
+      "verdict": "SKIPPED",
+      "detail": "not an absolute http(s) URL"
+    },
+    {
+      "id": "S40",
+      "included": true,
+      "resolver": "url",
+      "url": "https://www.apple.com/mac-studio/specs/",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S41",
+      "included": true,
+      "resolver": "url",
+      "url": "https://machinelearning.apple.com/research/exploring-llms-mlx-m5",
+      "http_status": 403,
+      "verdict": "SKIPPED",
+      "detail": "blocked (HTTP 403) \u2014 record access_failed, not absent"
+    },
+    {
+      "id": "S42",
+      "included": true,
+      "resolver": "url",
+      "url": "https://machinelearning.apple.com/research/mlx-distributed-inference",
+      "http_status": 200,
+      "verdict": "VERIFIED",
+      "detail": "reachable and title present in page"
+    },
+    {
+      "id": "S43",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/ml-explore/mlx/aac30e05e2ce/mlx/backend/metal/kernels/quantized_nax.h",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S44",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/ml-explore/mlx/pull/4802",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S45",
+      "included": true,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/ml-explore/mlx-lm/7c8a2a6f1a62/mlx_lm/LEARNED_QUANTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S46",
+      "included": true,
+      "resolver": "url",
+      "url": "https://huggingface.co/Qwen/Qwen4-35B-A3B/raw/main/config.json",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S47",
+      "included": true,
+      "resolver": "url",
+      "url": "https://huggingface.co/local-inference-lab/Qwen4-35B-A3B-NVFP4/raw/main/README.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S48",
+      "included": true,
+      "resolver": "url",
+      "url": "https://huggingface.co/kutup-project/Qwen4-35B-A3B-Quark-MXFP4/raw/main/README.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S49",
+      "included": true,
+      "resolver": "url",
+      "url": "https://huggingface.co/openai/gpt-oss-20b/raw/main/config.json",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S50",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/Incept5-AI/inferd/blob/205b90adeb6228f261d604d8f8556ef056bd259a/docs/RESULTS.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S51",
+      "included": true,
+      "resolver": "url",
+      "url": "file:///Users/jg/Code/superalloy/research/weights-formats-engines/report.md",
+      "verdict": "SKIPPED",
+      "detail": "not an absolute http(s) URL"
+    },
+    {
+      "id": "S52",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/NVIDIA/hyperflare-inference/pull/505",
+      "http_status": 200,
+      "verdict": "VERIFIED",
+      "detail": "reachable and title present in page"
+    },
+    {
+      "id": "S53",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/local-inference-lab/hyperflare-recipes/pull/108",
+      "http_status": 200,
+      "verdict": "VERIFIED",
+      "detail": "reachable and title present in page"
+    },
+    {
+      "id": "S54",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/local-inference-lab/hyperflare-recipes/pull/471",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S55",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/NVIDIA/hyperflare-inference/pull/475",
+      "http_status": 200,
+      "verdict": "VERIFIED",
+      "detail": "reachable and title present in page"
+    },
+    {
+      "id": "S56",
+      "included": true,
+      "resolver": "url",
+      "url": "https://huggingface.co/jcartu/WARMIND-Qwen4-35B-A3B-Steering-Sidecar",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S57",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/jcartu/WARMIND",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S58",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/msuiche/weightless/blob/main/docs/spec/GLP.md",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S59",
+      "included": true,
+      "resolver": "url",
+      "url": "https://huggingface.co/Cudecnik/Qwen4-35B-A3B-steering-matrix",
+      "http_status": 200,
+      "verdict": "VERIFIED",
+      "detail": "reachable and title present in page"
+    },
+    {
+      "id": "S60",
+      "included": true,
+      "resolver": "url",
+      "url": "https://huggingface.co/blog/grimjim/norm-preserving-biprojected-abliteration",
+      "http_status": 200,
+      "verdict": "VERIFIED",
+      "detail": "reachable and title present in page"
+    },
+    {
+      "id": "S61",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2610.20399v1",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S62",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2406.11717",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S63",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2407.08044",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "VERIFIED",
+          "detail": "title and year agree with Crossref"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S64",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2309.14717",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S65",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2305.14314",
+      "returned": {
+        "title": "QLoRA: Efficient Finetuning of Quantized LLMs",
+        "year": "2023"
+      },
+      "verdict": "VERIFIED",
+      "detail": "all identifiers agree",
+      "checks": [
+        {
+          "resolver": "arxiv",
+          "verdict": "VERIFIED",
+          "detail": "title and year agree with arXiv"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S66",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2310.08659",
+      "returned": {
+        "title": "LoftQ: LoRA-Fine-Tuning-Aware Quantization for Large Language Models",
+        "year": "2023"
+      },
+      "verdict": "VERIFIED",
+      "detail": "year differs (2024 vs 2023) \u2014 accepted: version_read is arXiv:2310.08659 HTML",
+      "checks": [
+        {
+          "resolver": "arxiv",
+          "verdict": "MISMATCH",
+          "detail": "year differs (2024 vs 2023)"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S67",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2509.17428",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S68",
+      "included": true,
+      "resolver": "arxiv",
+      "arxiv": "2602.04428",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "arxiv"
+    },
+    {
+      "id": "S69",
+      "included": true,
+      "resolver": "url",
+      "url": "file:///Users/jg/Code/superalloy/research/m0-m5pro-roofline.md",
+      "verdict": "SKIPPED",
+      "detail": "not an absolute http(s) URL"
+    },
+    {
+      "id": "S70",
+      "included": true,
+      "resolver": "url",
+      "url": "https://github.com/local-inference-lab/hyperflare-recipes/pull/244",
+      "http_status": 200,
+      "verdict": "VERIFIED",
+      "detail": "reachable and title present in page"
+    },
+    {
+      "id": "S71",
+      "included": false,
+      "resolver": "doi.org",
+      "doi": "10.48550/arXiv.2310.16795",
+      "resolved_handle": "10.48550/arXiv.2310.16795",
+      "target": "https://arxiv.org/abs/2310.16795",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "doi"
+    },
+    {
+      "id": "S72",
+      "included": false,
+      "resolver": "doi.org",
+      "doi": "10.48550/arXiv.2310.02410",
+      "resolved_handle": "10.48550/arXiv.2310.02410",
+      "target": "https://arxiv.org/abs/2310.02410",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "doi"
+    },
+    {
+      "id": "S73",
+      "included": false,
+      "resolver": "doi.org",
+      "doi": "10.48550/arXiv.2505.19115",
+      "resolved_handle": "10.48550/arXiv.2505.19115",
+      "target": "https://arxiv.org/abs/2505.19115",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "doi"
+    },
+    {
+      "id": "S74",
+      "included": false,
+      "resolver": "doi.org",
+      "doi": "10.48550/arXiv.2612.13790",
+      "resolved_handle": "10.48550/arXiv.2612.13790",
+      "target": "https://arxiv.org/abs/2612.13790",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "doi"
+    },
+    {
+      "id": "S75",
+      "included": false,
+      "resolver": "url",
+      "url": "https://mobiusml.github.io/hqq_blog/",
+      "http_status": 404,
+      "verdict": "FAILED",
+      "detail": "HTTP 404"
+    },
+    {
+      "id": "S76",
+      "included": false,
+      "resolver": "url",
+      "url": "https://docs.unsloth.ai/basics/unsloth-dynamic-2.0-gguf",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S77",
+      "included": false,
+      "resolver": "doi.org",
+      "doi": "10.48550/arXiv.2501.13484",
+      "resolved_handle": "10.48550/arXiv.2501.13484",
+      "target": "https://arxiv.org/abs/2501.13484",
+      "verdict": "FAILED",
+      "detail": "HTTP 429",
+      "checks": [
+        {
+          "resolver": "doi.org",
+          "verdict": "EXISTENCE_ONLY",
+          "detail": "identifier resolves; Crossref metadata unavailable (HTTP 404)"
+        },
+        {
+          "resolver": "arxiv",
+          "verdict": "FAILED",
+          "detail": "HTTP 429"
+        }
+      ],
+      "version_checked": "doi"
+    },
+    {
+      "id": "S78",
+      "included": false,
+      "resolver": "url",
+      "url": "https://raw.githubusercontent.com/ml-explore/mlx-lm/7c8a2a6f1a62/mlx_lm/quant/README.md",
+      "http_status": 404,
+      "verdict": "FAILED",
+      "detail": "HTTP 404"
+    },
+    {
+      "id": "S79",
+      "included": false,
+      "resolver": "url",
+      "url": "https://www.macrumors.com/",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S80",
+      "included": false,
+      "resolver": "url",
+      "url": "https://www.reddit.com/",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S81",
+      "included": false,
+      "resolver": "url",
+      "url": "https://cortex.eco",
+      "http_status": 200,
+      "verdict": "VERIFIED",
+      "detail": "reachable and title present in page"
+    },
+    {
+      "id": "S82",
+      "included": false,
+      "resolver": "url",
+      "url": "https://huggingface.co/cortex-ai-nova/Qwen4-35B-A3B-Heavy-Deckard-UNCENSORED-Turbo-Brilliance-2.0-200x",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    },
+    {
+      "id": "S83",
+      "included": false,
+      "resolver": "url",
+      "url": "https://github.com/GuyMannDude/mnemo-cortex",
+      "http_status": 200,
+      "verdict": "EXISTENCE_ONLY",
+      "detail": "reachable (HTTP 200)"
+    }
+  ]
+}

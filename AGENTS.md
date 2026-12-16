@@ -20,32 +20,35 @@ optimization discipline 1:1 under a materials-engineering taxonomy.
 
 ## Current state
 
-No engine code yet. Research corpora live under `research/`:
+**M0 and M1 are 100% complete and verified on Apple M5 Pro (`research/m0-m5pro-roofline.md`, `research/m1-stage0-qualification.json`).** All 10 Rust crates (`flux`, `quench`, `ingot`, `temper`, `temper-mgr`, `lattice`, `forge`, `superalloy`, `superalloy-cli`, `crucible`), Python `smelt`, `grain` (30 MSL 4.1 modules / 77 PSOs / 416 gate checks), and `alloys` (`qwen3_dense` Stage 0) are live and passing. Now executing the **M2 4-Week M5 Pro Sprint** (Weeks 1–4: Rung 0 real checkpoints + `PQA8`/`4o6kv`/`smelt quantize`/`csf.py` → Rung 1 `GPT-OSS-20B` → Rung 2 `Qwen4-35B-A3B` + `jmni-cortex`/`WARMIND` DUO sidecars).
 
-- **`research/SYNC-2026-12.md`** — **Read this first.** Reconciles the pinned November corpora with `metal-kernel-review/VERDICT.md`, verified macOS 27.2.1 Metal 4 SDK headers on this M5 Pro, and Hyperflare/Recipes/FlashInfer breakthroughs through Dec 12, 2026.
-- `research/hyperflare-inference/` — Nov 8 pinned Hyperflare architectural study.
-- `research/superalloy-metal-backend/` — Nov 10 M5 Ultra/Metal backend & `inferd` study.
-- `research/weights-formats-engines/` — Nov 10 weight formats & Mac engine landscape (`TEST-PLAN.md` holds the baseline protocol).
-- `research/metal-kernel-review/` — Nov 11 adversarial review (`VERDICT.md` records corrected claims and kernel gates).
-- `research/mac-vs-rtx6000/` — Nov 11 hardware economics study.
+Research corpora under `research/`:
 
-`PLAN.md` holds the complete 1:1 feature parity checklist, quant hierarchy, staged model ladder, sustained long-context gate, and M0–M5 milestones.
+- **`research/mac-quantization-strategy/report.md`** — **2026-12-16 Quantization, Canary Ladder, CSF & `jmni-cortex`/WARMIND Strategy** (governs M2–M5 format selection, `PQA8` kill-switch, GDN `S_t` law, `DS41F-1214`, 2-phase CSF, and DUO sidecar interop).
+- **`research/SYNC-2026-12.md`** — Reconciles the November corpora with `VERDICT.md`, macOS 27.2.1 Metal 4 SDK headers, Hyperflare/Recipes/FlashInfer PRs, and M0/M1/Dec-16 findings.
+- `research/m0-m5pro-roofline.md` & `research/m1-stage0-qualification.json` — Verified M5 Pro hardware roofline & M1 G1–G8 exit receipts.
+- `research/{hyperflare-inference,superalloy-metal-backend,weights-formats-engines,metal-kernel-review,mac-vs-rtx6000}/` — Historical Nov 2026 corpora (`weights-formats-engines/TEST-PLAN.md` holds the post-M2 baseline protocol).
+
+`PLAN.md` holds the complete 1:1 feature parity checklist, updated Apple10 NAX quant hierarchy, 5-rung canary ladder, Week 1–4 M2 sprint, and M0–M5 milestones.
 
 ## Target & Hardware Ladder
 
 - **Local testbed (verified 2026-12-14):** Apple M5 Pro, 20-core GPU, 64 GB unified memory (~51.8 GiB working set; cap dev runs at ≤36–40 GiB), **macOS 27.2.1**, **Metal 4**.
 - **Production ladder:** 1× Mac Studio M5 Ultra 256 GB (~224 GiB working set, 1.2 TB/s, one `MTLDevice` over four dies), then 2× and 4× over TB5 RDMA/JACCL (`lattice`).
-- **Staged model ladder:** Stage 0 dense 1.7B–4B smoke → Stage 1 native-MXFP4 MoE (`GPT-OSS-20B`) & `Qwen4-35B-A3B` (GDN+QSA+PLE+`4o6kv`+DFlash2) → Stage 2 `Inkling-2-Mini` (looped-core, rotated ring verify, `SiTU`) → Stage 3 `GLM-5.3-Flash` (1× Ultra) → Stage 4 `DeepSeek-V4.1-Flash-1017` (2×/4× Ultra, MLA, MXFP4+CSF, DSpark, 188.8 GiB Engram).
+- **5-Rung canary ladder:** Rung 0 dense + GDN (`Qwen3-1.7B`, `Qwen3-4B`, `Qwen3.5-4B`) → Rung 1 native-MXFP4 MoE (`GPT-OSS-20B`, `K=2880→3072`) → Rung 2 hybrid (`Qwen4-35B-A3B`: GDN+QSA+PLE+`4o6kv`+DFlash2+`jmni-cortex`/WARMIND DUO) → Rung 3 looped-core (`Inkling-2-Mini`: rotated ring verify, `SiTU`) → Rung 4 Studio (`GLM-5.3-Flash` 1× Ultra; `DeepSeek-V4.1-Flash-1214` 2×/4× Ultra / 1× 512 GB, native MXFP4+CSF, DSpark, 188.8 GiB Engram).
 - **Sustained long-context gate:** **decode(128k) ≥ 90% and decode(256k) ≥ 85% of the 8k rate**, per stream and aggregate, on the same binary.
 
 ## Core Decisions
 
-- **Language, 3-repo DAG & separation:** Acyclic dependency DAG `grain` (leaf) ← `superalloy` (core) ← `alloys` (recipes), enforced by `tests/preparation/test_core_boundary.py` (`smelt/components/` holds strictly the 13 `forge`-ABI modules and never imports `alloys`). Python prepares (`smelt` + `alloys`); Rust serves (`forge` + `temper` + `flux` + `lattice`) with **zero Python at serve time**; `quench` (ObjC++20/C-ABI) bridges Metal 4; `grain` (MSL 4.1 + MPP) owns GPU kernels.
-- **Weight & KV contract (updated for macOS 27.2.1 + `VERDICT.md`):**
+- **Language, 3-repo DAG & separation:** Acyclic dependency DAG `grain` (leaf) ← `superalloy` (core) ← `alloys` (recipes), enforced by `tests/preparation/test_core_boundary.py` (`smelt/components/` holds strictly the 13 `forge`-ABI modules and never imports `alloys`). Python prepares (`smelt` + `alloys`); Rust serves (`forge` + `temper` + `flux` + `lattice`) with **zero Python at serve time**; `quench` (ObjC++20/C-ABI) bridges Metal 4; `grain` (MSL 4.1 + MPP) owns GPU kernels. Keep MLX 100% out of `forge` runtime (lossless `smelt` intake only).
+- **Weight, KV & Sidecar contract (updated 2026-12-16 for M0/M1 M5 Pro silicon findings):**
   - Container is always strictly validated native `safetensors` (16 KiB-aligned inside signed `ingot` cores; sub-byte/1-byte `MTLTensor` rows pad `strides[1]` to 128 bytes [`align_up(K, 256)` for 4-bit, `align_up(K, 128)` for 8-bit] with `UE8M0` scale rows strided at `S_elems / 32` bytes and NT `transpose_right = true`).
-  - **Primary Mac-native formats:** **OCP `MXFP4`/`MXFP8`** (`E2M1`/`E4M3`, g32, `UE8M0`—exact native macOS 27 `MTLTensor` / `tensor_blockwise` multi-plane format, paired with per-row power-of-two `bfloat → half` pre-scaling on `half × fp4_e2m1` to preserve BF16 dynamic range) and **signed `INT4` g64 affine (`QA8`: `int8_t × int4b_format → int32_t`)** (proven 223 TOPS, BF16-safe, lossless MLX/AWQ/GPTQ/GGUF `Q4_K`/`Q5_K`/`Q4_0` intake).
-  - **Compatibility intake:** **NVFP4** (`E2M1`, g16, `E4M3` + FP32 global, optional CSF) is supported directly via custom MSL 4.1 kernels (`<metal_packed_numeric>` `unpack<bfloat>`) for NVIDIA QAD checkpoints (`Qwen4-35B-A3B`, `Inkling-2-Mini`, draft heads) and is **never** lossily converted to integer affine.
-  - **KV cache:** Native **`4o6kv`** (block-16 `E2M1+E4M3` 4-or-6 L1-MAE), **FP8/INT8**, and **BF16** fallback.
+  - **Apple10 NAX quant hierarchy:** Only long-K `int8 × int8 → int32` reaches 2× BF16 (`63.84 TOPS` Pro / `223 TOPS` Ultra); **avoid simple FP8/MXFP8 (`20.81 TF`) and W4A4 MXFP4 (`17.43 TF`) on Mac.** Dual-track primary formats:
+    - **W4A16 OCP `MXFP4`** (`half × fp4_e2m1` inline + per-row $2^e$ `bfloat→half` pre-scale, `4.25 bpw`, `23.64 TF`, `92.15%` decode BW) calibrated with `MR-GPTQ`/`GPTAQ` + `Midmax`/`OAS` (**never** apply `4/6` to `UE8M0` MXFP4 weights).
+    - **Signed `INT4` g64 `QA8`** upgraded with staged TG-`int8` NAX (`gemm_qa8_tgi8`) + time-boxed Week-1 **`PQA8` long-K `W4A8`** (`UINT4 → int8_t` in `[-119, 119]` + offline rotations; hard kill-switch if `< 35 TOPS` on M5 Pro), plus **long-K `W8A8` INT8** (`63.84 TOPS`) for sensitive dense layers / `lm_head` / quality-first mode.
+  - **Lossless intake:** `NVFP4` (custom MSL W4A16, never converted to affine), `MLX` affine 4/8b, `GGUF` (`Q4_0/Q4_1/Q8_0/Q4_K/Q5_K`; hard error on `Q6_K/Q3_K/Q2_K`), and 2-phase `CSF` (`csf_32x2_v1` / slab `csf`).
+  - **KV & hybrid state:** Native **`4o6kv`** (block-16 `E2M1+E4M3` 4-or-6 L1-MAE), **FP8/INT8**, and **BF16** fallback; **GDN recurrent state `S_t` MUST remain BF16/FP32** (never 4-bit/uncompensated 8-bit).
+  - **DUO Steering Sidecars (`jmni-cortex` + `WARMIND`):** Whitelist `"jmni-cortex-duo-steering-sidecar"` & `"warmind-qwen4-duo-steering-sidecar"` alongside `flare-runtime-steering-v1/v2/v3`, leave scalar `strength >= 0` uncapped, compose under orthogonal rotation $Q$ via offline FP64 $\tilde{B}_L = B_L Q^\top$, and fail closed if non-unit `attn_row_gain` meets a $Q$-rotated stream.
 - **Execution model:** Prepared `Program` catalog per shape bucket (with symbolic `(AllocationId, offset)` bindings rebased at load time), precompiled at `MTLLanguageVersion4_1` into fat `[air64 + applegpu]` `MTL4Archive` binaries via `MTL4Compiler` + `MTL4PipelineDataSetSerializer` (`CaptureBinaries` only; loaded via `newLibraryWithURL:` + `newArchiveWithURL:` with zero runtime shader JIT in `forge`), encoded with `MTL4CommandQueue` + `MTL4CommandBuffer` + queue-attached `MTLResidencySet` + fence-gated double-buffered `MTL4CommandAllocator`.
 - **Scheduling & cache:** Useful-work-per-second scheduler over prepared programs (`Prefill`, `TerminalPrefill`, `MIXED`, speculative decode), KV-byte + state-slot admission, GDSF-clock eviction over immutable complete-state prefix checkpoints (`ContinuationPool` + `PageId` planes), zero-copy UMA retention + `F_NOCACHE` NVMe `temper` tier.
 
