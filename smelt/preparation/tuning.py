@@ -80,14 +80,17 @@ class DeviceProfile:
     int8_tops: float = 63.84
     w8a8_int8_tops: float = 48.70
     mxfp4_a16_inline_tflops: float = 23.64
+    nvfp4_w4a16_tflops: float = 20.0
     bf16_int4_tgd_tflops: float = 25.58
     qa8_tgi8_tops: float = 25.88
     pqa8_longk_tops: float = 44.67
     qmv4_qa8_gbps: float = 275.1
     qmv4_mxfp4_gbps: float = 274.5
+    qmv4_nvfp4_gbps: float = 260.0
     qmv8_int8_gbps: float = 270.0
     qmv4_pqa8_gbps: float = 274.5
     m_cross_mxfp4: int = 4
+    m_cross_nvfp4: int = 4
     m_cross_qa8: int = 4
     m_cross_int8: int = 8
     m_cross_pqa8: int = 8
@@ -112,14 +115,17 @@ class DeviceProfile:
             "int8_tops": self.int8_tops,
             "w8a8_int8_tops": self.w8a8_int8_tops,
             "mxfp4_a16_inline_tflops": self.mxfp4_a16_inline_tflops,
+            "nvfp4_w4a16_tflops": self.nvfp4_w4a16_tflops,
             "bf16_int4_tgd_tflops": self.bf16_int4_tgd_tflops,
             "qa8_tgi8_tops": self.qa8_tgi8_tops,
             "pqa8_longk_tops": self.pqa8_longk_tops,
             "qmv4_qa8_gbps": self.qmv4_qa8_gbps,
             "qmv4_mxfp4_gbps": self.qmv4_mxfp4_gbps,
+            "qmv4_nvfp4_gbps": self.qmv4_nvfp4_gbps,
             "qmv8_int8_gbps": self.qmv8_int8_gbps,
             "qmv4_pqa8_gbps": self.qmv4_pqa8_gbps,
             "m_cross_mxfp4": self.m_cross_mxfp4,
+            "m_cross_nvfp4": self.m_cross_nvfp4,
             "m_cross_qa8": self.m_cross_qa8,
             "m_cross_int8": self.m_cross_int8,
             "m_cross_pqa8": self.m_cross_pqa8,
@@ -417,6 +423,39 @@ class KernelTacticSelector:
                 ),
             )
 
+        if prec == "nvfp4":
+            if m <= self.profile.m_cross_nvfp4:
+                bm = min(_select_qmv_bm(m), 4)
+                entry = f"qmv4_nvfp4_bm{bm}"
+                self._verify_in_catalog("nvfp4_w4a16", entry)
+                return TacticSelection(
+                    kernel_name="nvfp4_w4a16",
+                    entry_point=entry,
+                    grid=(_div_ceil(n, 4), _div_ceil(m, bm), 1),
+                    tg=(128, 1, 1),
+                    required_threads_per_threadgroup=128,
+                    tile=(bm, 4),
+                    reason=(
+                        f"M={m} <= M_cross({self.profile.m_cross_nvfp4}): lossless W4A16 "
+                        f"NVFP4 decode {entry} (E2M1 x E4M3 g16 x global_scale)"
+                    ),
+                )
+            tm, tn = (64, 64) if m <= 256 else (128, 64)
+            entry = f"gemm_nvfp4_w4a16_{tm}x{tn}"
+            self._verify_in_catalog("nvfp4_w4a16", entry)
+            return TacticSelection(
+                kernel_name="nvfp4_w4a16",
+                entry_point=entry,
+                grid=(_div_ceil(n, tn), _div_ceil(m, tm), 1),
+                tg=(128, 1, 1),
+                required_threads_per_threadgroup=128,
+                tile=(tm, tn),
+                reason=(
+                    f"M={m} > M_cross({self.profile.m_cross_nvfp4}): lossless custom-MSL "
+                    f"W4A16 NVFP4 TG-BF16 matmul2d ({tm}x{tn})"
+                ),
+            )
+
         if prec == "mxfp8":
             tm, tn = _select_matmul_tile(m, "mxfp4")
             entry = f"gemm_mxfp8_a8_{tm}x{tn}"
@@ -496,6 +535,254 @@ class KernelTacticSelector:
             tg=(128, 1, 1),
             required_threads_per_threadgroup=128,
             reason=f"M={total_query_tokens} >= 256 ({kv_suffix} KV): fused NAX {entry}",
+        )
+
+    def select_moe(
+        self,
+        *,
+        precision: str,
+        total_tokens: int,
+        num_experts: int,
+        top_k: int,
+        out_features: int,
+        in_features: int,
+        is_fc2: bool = False,
+    ) -> TacticSelection:
+        """Select grouped MoE kernel + prepass based on effective tokens per active expert."""
+        if (
+            total_tokens <= 0
+            or num_experts <= 0
+            or top_k <= 0
+            or top_k > num_experts
+            or out_features <= 0
+            or in_features <= 0
+        ):
+            raise ValueError(
+                f"Invalid MoE shape: total_tokens={total_tokens}, num_experts={num_experts}, "
+                f"top_k={top_k}, out_features={out_features}, in_features={in_features}"
+            )
+        prec = precision.strip().lower()
+        active_assignments = total_tokens * top_k
+        m_eff = max(1, _div_ceil(active_assignments, num_experts))
+        stage_tag = "fc2_scatter" if is_fc2 else "fc1_gate_up"
+
+        if prec == "mxfp4":
+            if m_eff <= self.profile.m_cross_mxfp4:
+                entry = "moe_mxfp4_decode_bm1"
+                self._verify_in_catalog("moe_mxfp4", entry)
+                return TacticSelection(
+                    kernel_name="moe_mxfp4",
+                    entry_point=entry,
+                    grid=(_div_ceil(out_features, 4), active_assignments, 1),
+                    tg=(128, 1, 1),
+                    required_threads_per_threadgroup=128,
+                    tile=(1, 4),
+                    reason=(
+                        f"MoE {stage_tag} m_eff={m_eff} <= M_cross({self.profile.m_cross_mxfp4}): "
+                        f"BW-bound grouped tensor_inline {entry}"
+                    ),
+                )
+            tm, tn = _select_matmul_tile(m_eff, "mxfp4")
+            entry = "moe_mxfp4_prefill"
+            self._verify_in_catalog("moe_mxfp4", entry)
+            return TacticSelection(
+                kernel_name="moe_mxfp4",
+                entry_point=entry,
+                grid=(_div_ceil(out_features, tn), _div_ceil(m_eff, tm), num_experts),
+                tg=(128, 1, 1),
+                required_threads_per_threadgroup=128,
+                tile=(tm, tn),
+                reason=(
+                    f"MoE {stage_tag} m_eff={m_eff} > M_cross({self.profile.m_cross_mxfp4}): "
+                    f"grouped MXFP4 prefill ({entry})"
+                ),
+            )
+
+        if prec == "pqa8":
+            if m_eff <= self.profile.m_cross_pqa8:
+                entry = "moe_w4a8_longk_decode"
+                self._verify_in_catalog("moe_w4a8_longk", entry)
+                return TacticSelection(
+                    kernel_name="moe_w4a8_longk",
+                    entry_point=entry,
+                    grid=(_div_ceil(out_features, 4), active_assignments, 1),
+                    tg=(128, 1, 1),
+                    required_threads_per_threadgroup=128,
+                    tile=(1, 4),
+                    reason=(
+                        f"MoE {stage_tag} m_eff={m_eff} <= M_cross({self.profile.m_cross_pqa8}): "
+                        f"BW-bound grouped {entry}"
+                    ),
+                )
+            tm, tn = _select_matmul_tile(m_eff, "pqa8")
+            entry = "moe_w4a8_longk_prefill"
+            self._verify_in_catalog("moe_w4a8_longk", entry)
+            self._verify_in_catalog("act_quant_int8_per_row", "act_quant_int8_per_row")
+            return TacticSelection(
+                kernel_name="moe_w4a8_longk",
+                entry_point=entry,
+                grid=(_div_ceil(out_features, tn), _div_ceil(m_eff, tm), num_experts),
+                tg=(128, 1, 1),
+                required_threads_per_threadgroup=128,
+                prepass_kernel="act_quant_int8_per_row",
+                prepass_entry_point="act_quant_int8_per_row",
+                prepass_grid=(active_assignments, 1, 1),
+                prepass_tg=(256, 1, 1),
+                tile=(tm, tn),
+                reason=(
+                    f"MoE {stage_tag} m_eff={m_eff} > M_cross({self.profile.m_cross_pqa8}): "
+                    f"grouped long-K PQA8 W4A8 ({entry})"
+                ),
+            )
+
+        if prec == "nvfp4":
+            if m_eff <= self.profile.m_cross_nvfp4:
+                entry = "moe_nvfp4_qmv"
+                self._verify_in_catalog("moe_nvfp4", entry)
+                return TacticSelection(
+                    kernel_name="moe_nvfp4",
+                    entry_point=entry,
+                    grid=(_div_ceil(out_features, 4), active_assignments, 1),
+                    tg=(128, 1, 1),
+                    required_threads_per_threadgroup=128,
+                    tile=(1, 4),
+                    reason=(
+                        f"MoE {stage_tag} m_eff={m_eff} <= M_cross({self.profile.m_cross_nvfp4}): "
+                        f"BW-bound lossless grouped moe_nvfp4_qmv"
+                    ),
+                )
+            tm, tn = _select_matmul_tile(m_eff, "nvfp4")
+            entry = f"moe_nvfp4_w4a16_{tm}x{tn}"
+            self._verify_in_catalog("moe_nvfp4", entry)
+            return TacticSelection(
+                kernel_name="moe_nvfp4",
+                entry_point=entry,
+                grid=(_div_ceil(out_features, tn), _div_ceil(m_eff, tm), num_experts),
+                tg=(128, 1, 1),
+                required_threads_per_threadgroup=128,
+                tile=(tm, tn),
+                reason=(
+                    f"MoE {stage_tag} m_eff={m_eff} > M_cross({self.profile.m_cross_nvfp4}): "
+                    f"lossless grouped NVFP4 W4A16 ({tm}x{tn})"
+                ),
+            )
+
+        if prec in ("qa8", "int4_qa8"):
+            if m_eff <= self.profile.m_cross_qa8:
+                entry = "moe_qa8_qmv"
+                self._verify_in_catalog("moe_qa8", entry)
+                return TacticSelection(
+                    kernel_name="moe_qa8",
+                    entry_point=entry,
+                    grid=(_div_ceil(out_features, 4), active_assignments, 1),
+                    tg=(128, 1, 1),
+                    required_threads_per_threadgroup=128,
+                    tile=(1, 4),
+                    reason=f"MoE {stage_tag} m_eff={m_eff} <= M_cross({self.profile.m_cross_qa8}): moe_qa8_qmv",
+                )
+            tm, tn = _select_matmul_tile(m_eff, "qa8")
+            entry = f"moe_qa8_bf16_tgd_{tm}x{tn}"
+            self._verify_in_catalog("moe_qa8", entry)
+            return TacticSelection(
+                kernel_name="moe_qa8",
+                entry_point=entry,
+                grid=(_div_ceil(out_features, tn), _div_ceil(m_eff, tm), num_experts),
+                tg=(128, 1, 1),
+                required_threads_per_threadgroup=128,
+                tile=(tm, tn),
+                reason=f"MoE {stage_tag} m_eff={m_eff} > M_cross({self.profile.m_cross_qa8}): {entry}",
+            )
+
+        if prec == "bf16":
+            tm, tn = _select_matmul_tile(m_eff, "bf16")
+            entry = f"moe_bf16_{tm}x{tn}"
+            self._verify_in_catalog("moe_bf16", entry)
+            return TacticSelection(
+                kernel_name="moe_bf16",
+                entry_point=entry,
+                grid=(_div_ceil(out_features, tn), _div_ceil(m_eff, tm), num_experts),
+                tg=(128, 1, 1),
+                required_threads_per_threadgroup=128,
+                tile=(tm, tn),
+                reason=f"MoE {stage_tag} BF16 grouped matmul2d ({tm}x{tn})",
+            )
+
+        raise ValueError(f"Unsupported MoE precision: {precision!r}")
+
+    def select_sliding_sink_attention(
+        self,
+        *,
+        total_query_tokens: int,
+        num_q_heads: int,
+        head_dim: int,
+        sliding_window: int | None = None,
+        has_sinks: bool = True,
+        kv_precision: str = "bf16",
+        is_mixed: bool = False,
+    ) -> TacticSelection:
+        """Select sliding-window and/or learned-sink paged/flash attention tactic.
+
+        Preserves the long-context invariant (``PLAN.md`` §1 Invariant #1): sliding-window
+        and sink layers always dispatch to bounded-window sink-aware kernels and never fall
+        back to unwindowed dense full-context scans.
+        """
+        if total_query_tokens <= 0 or num_q_heads <= 0 or head_dim <= 0:
+            raise ValueError("Attention dimensions must be positive")
+        if sliding_window is not None and sliding_window <= 0:
+            raise ValueError(f"sliding_window must be positive when set, got {sliding_window}")
+
+        kv_suffix = kv_precision.strip().lower()
+        if kv_suffix == "4o6kv":
+            kv_suffix = "4o6"
+        if kv_suffix not in ("bf16", "fp8", "4o6", "int8"):
+            raise ValueError(
+                f"Unsupported KV cache precision: {kv_precision!r} "
+                f"(expected one of 'bf16', 'fp8', '4o6', 'int8')"
+            )
+        if kv_suffix == "4o6" and head_dim % 16 != 0:
+            raise ValueError(
+                f"4o6kv requires head_dim divisible by block size 16, got head_dim={head_dim}"
+            )
+
+        if sliding_window is None and not has_sinks:
+            return self.select_attention(
+                total_query_tokens=total_query_tokens,
+                num_q_heads=num_q_heads,
+                head_dim=head_dim,
+                kv_precision=kv_suffix,
+                is_mixed=is_mixed,
+            )
+
+        if sliding_window is not None and has_sinks:
+            mode_desc = f"window={sliding_window} + sinks"
+        elif sliding_window is not None:
+            mode_desc = f"window={sliding_window}"
+        else:
+            mode_desc = "full causal + sinks"
+
+        kernel_name = "sliding_sink_attn"
+        if not is_mixed and total_query_tokens == 1:
+            entry = f"sliding_sink_decode_{kv_suffix}"
+            if kv_suffix in ("bf16", "fp8", "4o6"):
+                self._verify_in_catalog(kernel_name, entry)
+            return TacticSelection(
+                kernel_name=kernel_name,
+                entry_point=entry,
+                grid=(num_q_heads, 1, 1),
+                tg=(128, 1, 1),
+                required_threads_per_threadgroup=128,
+                reason=f"M=1 decode ({mode_desc}, {kv_suffix} KV): {entry}",
+            )
+        entry = f"sliding_sink_extend_{kv_suffix}"
+        if kv_suffix in ("bf16", "fp8", "4o6"):
+            self._verify_in_catalog(kernel_name, entry)
+        return TacticSelection(
+            kernel_name=kernel_name,
+            entry_point=entry,
+            grid=(num_q_heads, _div_ceil(total_query_tokens, 8), 1),
+            tg=(128, 1, 1),
+            required_threads_per_threadgroup=128,
+            reason=f"M={total_query_tokens} ({mode_desc}, {kv_suffix} KV): {entry}",
         )
 
 

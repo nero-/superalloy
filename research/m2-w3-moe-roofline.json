@@ -1,0 +1,51 @@
+{
+  "benchmark": "w3_moe_roofline",
+  "mode": "full",
+  "device": {
+    "name": "Apple M5 Pro",
+    "supports_metal4": true,
+    "supports_apple10_nax": true,
+    "recommended_max_working_set_bytes": 55662788608,
+    "timestamp_frequency_hz": 24000000
+  },
+  "warmup": 5,
+  "iters": 20,
+  "uma_roofline_gbps": 297.900,
+  "gpt_oss_decode_gate": {
+    "peak_moe_mxfp4_decode_gbps": 340.121,
+    "pct_uma_roofline": 114.173,
+    "threshold_pct": 80.000,
+    "pass": true
+  },
+  "summary_peaks": {
+    "moe_mxfp4_decode_gbps": 340.121,
+    "moe_w4a8_longk_decode_gbps": 344.872,
+    "moe_mxfp4_prefill_tflops": 14.318,
+    "moe_w4a8_longk_prefill_tops": 21.733,
+    "nvfp4_decode_gbps": 349.626,
+    "nvfp4_prefill_tflops": 23.230,
+    "sliding_sink_decode_bf16_gbps": 92.078,
+    "sliding_sink_decode_fp8_gbps": 31.447,
+    "sliding_sink_decode_4o6_gbps": 13.391
+  },
+  "rows": [
+    {"kind":"moe_decode","kernel":"moe_mxfp4_decode_bm1","detail":"gpt_oss_fc1_K2880_S3072","M":1,"N":5760,"K":2880,"E":32,"top_k":4,"seq_len":0,"window_size":0,"median_ms":0.120,"eff_gbps":294.092,"pct_uma_roofline":98.722,"tops":1.103,"bytes_moved":35395200},
+    {"kind":"moe_decode","kernel":"moe_w4a8_longk_decode","detail":"gpt_oss_fc1_g64","M":1,"N":5760,"K":2880,"E":32,"top_k":4,"seq_len":0,"window_size":0,"median_ms":0.118,"eff_gbps":300.900,"pct_uma_roofline":101.007,"tops":1.125,"bytes_moved":35487360},
+    {"kind":"moe_decode","kernel":"moe_mxfp4_decode_bm1","detail":"gpt_oss_fc2_K2880_S3072","M":1,"N":2880,"K":2880,"E":32,"top_k":4,"seq_len":0,"window_size":0,"median_ms":0.052,"eff_gbps":340.121,"pct_uma_roofline":114.173,"tops":1.275,"bytes_moved":17700480},
+    {"kind":"moe_decode","kernel":"moe_w4a8_longk_decode","detail":"gpt_oss_fc2_g64","M":1,"N":2880,"K":2880,"E":32,"top_k":4,"seq_len":0,"window_size":0,"median_ms":0.051,"eff_gbps":344.872,"pct_uma_roofline":115.768,"tops":1.289,"bytes_moved":17746560},
+    {"kind":"moe_prefill","kernel":"moe_mxfp4_prefill","detail":"gpt_oss_fc1_K2880_S3072","M":128,"N":5760,"K":2880,"E":32,"top_k":4,"seq_len":0,"window_size":0,"median_ms":3.395,"eff_gbps":0.000,"pct_uma_roofline":0.000,"tops":5.003,"bytes_moved":0},
+    {"kind":"moe_prefill","kernel":"moe_w4a8_longk_prefill","detail":"gpt_oss_fc1_g64_net","M":128,"N":5760,"K":2880,"E":32,"top_k":4,"seq_len":0,"window_size":0,"median_ms":2.264,"eff_gbps":0.000,"pct_uma_roofline":0.000,"tops":7.505,"bytes_moved":0},
+    {"kind":"moe_prefill","kernel":"moe_mxfp4_prefill","detail":"gpt_oss_fc1_K2880_S3072","M":512,"N":5760,"K":2880,"E":32,"top_k":4,"seq_len":0,"window_size":0,"median_ms":4.746,"eff_gbps":0.000,"pct_uma_roofline":0.000,"tops":14.318,"bytes_moved":0},
+    {"kind":"moe_prefill","kernel":"moe_w4a8_longk_prefill","detail":"gpt_oss_fc1_g64_net","M":512,"N":5760,"K":2880,"E":32,"top_k":4,"seq_len":0,"window_size":0,"median_ms":3.127,"eff_gbps":0.000,"pct_uma_roofline":0.000,"tops":21.733,"bytes_moved":0},
+    {"kind":"nvfp4_decode","kernel":"qmv4_nvfp4_bm1","detail":"block16_e2m1_e4m3","M":1,"N":4096,"K":4096,"E":0,"top_k":0,"seq_len":0,"window_size":0,"median_ms":0.027,"eff_gbps":349.626,"pct_uma_roofline":117.364,"tops":1.240,"bytes_moved":9461760},
+    {"kind":"nvfp4_decode","kernel":"qmv4_nvfp4_bm4","detail":"block16_e2m1_e4m3","M":4,"N":4096,"K":4096,"E":0,"top_k":0,"seq_len":0,"window_size":0,"median_ms":0.075,"eff_gbps":127.494,"pct_uma_roofline":42.798,"tops":1.795,"bytes_moved":9535488},
+    {"kind":"nvfp4_prefill","kernel":"gemm_nvfp4_w4a16_64x64","detail":"tg_bf16_nax","M":512,"N":4096,"K":4096,"E":0,"top_k":0,"seq_len":0,"window_size":0,"median_ms":0.740,"eff_gbps":0.000,"pct_uma_roofline":0.000,"tops":23.230,"bytes_moved":0},
+    {"kind":"nvfp4_prefill","kernel":"gemm_nvfp4_w4a16_128x64","detail":"tg_bf16_nax","M":512,"N":4096,"K":4096,"E":0,"top_k":0,"seq_len":0,"window_size":0,"median_ms":0.792,"eff_gbps":0.000,"pct_uma_roofline":0.000,"tops":21.693,"bytes_moved":0},
+    {"kind":"sliding_sink_decode","kernel":"sliding_sink_decode_bf16","detail":"D64_64Q8KV_sliding_w128","M":4,"N":64,"K":64,"E":0,"top_k":0,"seq_len":4096,"window_size":128,"median_ms":0.019,"eff_gbps":59.751,"pct_uma_roofline":20.057,"tops":0.000,"bytes_moved":1114112},
+    {"kind":"sliding_sink_decode","kernel":"sliding_sink_decode_fp8","detail":"D64_64Q8KV_sliding_w128","M":4,"N":64,"K":64,"E":0,"top_k":0,"seq_len":4096,"window_size":128,"median_ms":0.021,"eff_gbps":28.425,"pct_uma_roofline":9.542,"tops":0.000,"bytes_moved":589824},
+    {"kind":"sliding_sink_decode","kernel":"sliding_sink_decode_4o6","detail":"D64_64Q8KV_sliding_w128","M":4,"N":64,"K":64,"E":0,"top_k":0,"seq_len":4096,"window_size":128,"median_ms":0.027,"eff_gbps":13.391,"pct_uma_roofline":4.495,"tops":0.000,"bytes_moved":360448},
+    {"kind":"sliding_sink_decode","kernel":"sliding_sink_decode_bf16","detail":"D64_64Q8KV_full_4096","M":4,"N":64,"K":64,"E":0,"top_k":0,"seq_len":4096,"window_size":0,"median_ms":0.365,"eff_gbps":92.078,"pct_uma_roofline":30.909,"tops":0.000,"bytes_moved":33619968},
+    {"kind":"sliding_sink_decode","kernel":"sliding_sink_decode_fp8","detail":"D64_64Q8KV_full_4096","M":4,"N":64,"K":64,"E":0,"top_k":0,"seq_len":4096,"window_size":0,"median_ms":0.536,"eff_gbps":31.447,"pct_uma_roofline":10.556,"tops":0.000,"bytes_moved":16842752},
+    {"kind":"sliding_sink_decode","kernel":"sliding_sink_decode_4o6","detail":"D64_64Q8KV_full_4096","M":4,"N":64,"K":64,"E":0,"top_k":0,"seq_len":4096,"window_size":0,"median_ms":0.781,"eff_gbps":12.165,"pct_uma_roofline":4.084,"tops":0.000,"bytes_moved":9502720}
+  ]
+}
