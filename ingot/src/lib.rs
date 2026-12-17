@@ -31,7 +31,8 @@ pub use inspect::{
     SpeculativeInspect,
 };
 pub use safetensors::{
-    materialize_allocation, write_aligned_safetensors, write_directory_ingot, write_packed_ingot,
+    materialize_allocation, materialize_allocation_into, write_aligned_safetensors,
+    write_directory_ingot, write_packed_ingot,
     ContainerForm, IngotContainer, NamedPayload, SafetensorsFile, SafetensorsHeader, TensorEntry,
     FORMAT_METADATA_VALUE, INGOT_ALIGNMENT, MAX_HEADER_BYTES,
 };

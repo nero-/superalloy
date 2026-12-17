@@ -2,6 +2,7 @@
 //! `ingot` export (directory & packed forms) with embedded zstd-chunked `MTL4Archive` and
 //! Ed25519 `ProtectedCore` signing, plus strict Rust `superalloy-ingot` verification.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -208,6 +209,44 @@ pub fn export_ingot_native_with_speculative(
     frontend_assets: Option<&BTreeMap<String, Vec<u8>>>,
     speculative_json: Option<&str>,
 ) -> Result<ExportIngotReport, CrucibleError> {
+    let payload_slices: BTreeMap<String, &[u8]> = payloads
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_slice()))
+        .collect();
+    let asset_slices: Option<BTreeMap<String, &[u8]>> = frontend_assets.map(|m| {
+        m.iter()
+            .map(|(k, v)| (k.clone(), v.as_slice()))
+            .collect()
+    });
+    export_ingot_native_slices(
+        contract_json,
+        &payload_slices,
+        archive_path,
+        output_path,
+        output_format,
+        signing_key_hex,
+        publisher_id,
+        program_bundle_json,
+        asset_slices.as_ref(),
+        speculative_json,
+    )
+}
+
+/// Zero-copy slice-based ingot exporter: hashes and streams weight payloads directly from
+/// caller-pinned slices (e.g. Python `PyBuffer<u8>`) without cloning multi-10 GiB buffers.
+#[allow(clippy::too_many_arguments)]
+pub fn export_ingot_native_slices<'a>(
+    contract_json: &str,
+    payloads: &BTreeMap<String, &'a [u8]>,
+    archive_path: Option<&Path>,
+    output_path: &Path,
+    output_format: &str,
+    signing_key_hex: Option<&str>,
+    publisher_id: Option<&str>,
+    program_bundle_json: Option<&str>,
+    frontend_assets: Option<&BTreeMap<String, &'a [u8]>>,
+    speculative_json: Option<&str>,
+) -> Result<ExportIngotReport, CrucibleError> {
     let form = match output_format.trim().to_ascii_lowercase().as_str() {
         "directory" | "dir" => ContainerForm::Directory,
         "packed" | "file" => ContainerForm::Packed,
@@ -223,13 +262,14 @@ pub fn export_ingot_native_with_speculative(
         CrucibleError::Contract("contract_json root must be a JSON object".to_string())
     })?;
 
-    // Compute content-addressed payload IDs (SHA-256) and deduplicate identical byte blobs.
+    // Compute content-addressed payload IDs (SHA-256) and deduplicate identical byte blobs
+    // WITHOUT cloning the underlying weight slices.
     let mut name_to_pid: BTreeMap<String, [u8; 32]> = BTreeMap::new();
-    let mut unique_payloads: Vec<([u8; 32], String, String, Vec<u8>)> = Vec::new();
+    let mut unique_payloads: Vec<([u8; 32], String, String, Cow<'a, [u8]>)> = Vec::new();
     let mut seen_pids: HashSet<[u8; 32]> = HashSet::new();
     let mut payload_ids_hex: BTreeMap<String, String> = BTreeMap::new();
 
-    for (name, raw) in payloads {
+    for (name, &raw) in payloads {
         let pid = sha256_bytes(raw);
         name_to_pid.insert(name.clone(), pid);
         payload_ids_hex.insert(name.clone(), hex::encode(pid));
@@ -237,7 +277,7 @@ pub fn export_ingot_native_with_speculative(
             let safe = sanitize_payload_name(name);
             let dir_rel = format!("weights/{safe}.safetensors");
             let packed_name = format!("weights.{safe}");
-            unique_payloads.push((pid, dir_rel, packed_name, raw.clone()));
+            unique_payloads.push((pid, dir_rel, packed_name, Cow::Borrowed(raw)));
         }
     }
 
@@ -311,7 +351,7 @@ pub fn export_ingot_native_with_speculative(
                 id: arch_pid.to_vec(),
                 nbytes: encoded.compressed_bytes.len() as u64,
             });
-            unique_payloads.push((arch_pid, dir_rel, packed_name, encoded.compressed_bytes));
+            unique_payloads.push((arch_pid, dir_rel, packed_name, Cow::Owned(encoded.compressed_bytes)));
         }
         rank_resources.push(encoded.resource);
     }
@@ -343,7 +383,7 @@ pub fn export_ingot_native_with_speculative(
                 id: prog_pid.to_vec(),
                 nbytes: encoded.compressed_bytes.len() as u64,
             });
-            unique_payloads.push((prog_pid, dir_rel, packed_name, encoded.compressed_bytes));
+            unique_payloads.push((prog_pid, dir_rel, packed_name, Cow::Owned(encoded.compressed_bytes)));
         }
         rank_resources.push(encoded.resource);
     }
@@ -352,7 +392,7 @@ pub fn export_ingot_native_with_speculative(
     let mut core_payload_descs: Vec<PayloadDescriptor> = Vec::new();
     let mut core_assets: Vec<FrontendAsset> = Vec::new();
     if let Some(assets) = frontend_assets {
-        for (asset_name, asset_bytes) in assets {
+        for (asset_name, &asset_bytes) in assets {
             if asset_name.trim().is_empty() {
                 return Err(CrucibleError::InvalidArg(
                     "frontend asset name must be non-empty".to_string(),
@@ -364,7 +404,7 @@ pub fn export_ingot_native_with_speculative(
                 let safe = sanitize_payload_name(asset_name);
                 let dir_rel = format!("assets/{safe}.safetensors");
                 let packed_name = format!("assets.{safe}");
-                unique_payloads.push((pid, dir_rel, packed_name, asset_bytes.clone()));
+                unique_payloads.push((pid, dir_rel, packed_name, Cow::Borrowed(asset_bytes)));
             }
             core_payload_descs.push(PayloadDescriptor {
                 id: pid.to_vec(),
@@ -480,7 +520,7 @@ pub fn export_ingot_native_with_speculative(
             payload_id: *pid,
             directory_rel_path: rel.clone(),
             packed_tensor_name: tname.clone(),
-            bytes: bytes.as_slice(),
+            bytes: bytes.as_ref(),
         })
         .collect();
 
@@ -831,7 +871,7 @@ struct ExportMeta {
 
 fn parse_contract_and_rank(
     obj: &serde_json::Map<String, Value>,
-    payloads: &BTreeMap<String, Vec<u8>>,
+    payloads: &BTreeMap<String, &[u8]>,
     name_to_pid: &BTreeMap<String, [u8; 32]>,
 ) -> Result<(ServingContract, Vec<Allocation>, Vec<Initializer>, ExportMeta), CrucibleError> {
     let model_id = req_str(obj, "model_id")?;

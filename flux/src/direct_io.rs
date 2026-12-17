@@ -13,6 +13,11 @@ pub struct DirectFile {
     nocache_enabled: bool,
 }
 
+/// Cap individual `pread(2)`/`pwrite(2)` syscalls well below macOS/Darwin's `INT_MAX`
+/// (`2 GiB - 1`) limit so multi-gigabyte tensors (e.g. `9.5 GiB` PLE or `188 GiB` Engram)
+/// never fail with `EINVAL` (`os error 22`).
+const MAX_DARWIN_IO_CHUNK: usize = 128 * 1024 * 1024;
+
 impl DirectFile {
     /// Open an existing file read-only with `F_NOCACHE` enabled.
     pub fn open_readonly(path: impl AsRef<Path>) -> Result<Self, FluxError> {
@@ -120,8 +125,9 @@ impl DirectFile {
                 op: "pread_exact",
                 detail: format!("offset {offset} exceeds off_t"),
             })?;
-            // SAFETY: fd is valid and buf is a valid writable byte slice.
-            let n = unsafe { libc::pread(fd, buf.as_mut_ptr().cast(), buf.len(), off_t) };
+            let chunk_len = buf.len().min(MAX_DARWIN_IO_CHUNK);
+            // SAFETY: fd is valid and buf[..chunk_len] is a valid writable byte slice.
+            let n = unsafe { libc::pread(fd, buf.as_mut_ptr().cast(), chunk_len, off_t) };
             if n < 0 {
                 let err = io::Error::last_os_error();
                 if err.kind() == io::ErrorKind::Interrupted {
@@ -230,8 +236,9 @@ impl DirectFile {
                 op: "pwrite_exact",
                 detail: format!("offset {offset} exceeds off_t"),
             })?;
-            // SAFETY: fd is valid and buf is a valid readable byte slice.
-            let n = unsafe { libc::pwrite(fd, buf.as_ptr().cast(), buf.len(), off_t) };
+            let chunk_len = buf.len().min(MAX_DARWIN_IO_CHUNK);
+            // SAFETY: fd is valid and buf[..chunk_len] is a valid readable byte slice.
+            let n = unsafe { libc::pwrite(fd, buf.as_ptr().cast(), chunk_len, off_t) };
             if n < 0 {
                 let err = io::Error::last_os_error();
                 if err.kind() == io::ErrorKind::Interrupted {

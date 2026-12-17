@@ -15,7 +15,7 @@ use superalloy_ingot::proto::{
     ValueSource,
 };
 use superalloy_ingot::{
-    materialize_allocation, AuthorizedCore, PreparedContract, VerifiedBlobCache, INGOT_ALIGNMENT,
+    materialize_allocation_into, AuthorizedCore, PreparedContract, VerifiedBlobCache, INGOT_ALIGNMENT,
 };
 use superalloy_quench::{
     Archive, ArgBinding, BarrierMode, Buffer, Device, DeviceInfo, Pipeline, Program, Queue,
@@ -831,18 +831,22 @@ fn allocate_fixed_buffer(
         }
     }
 
-    // Standard initializer-authoritative path: allocate aligned shared buffer, zero-fill, copy.
+    // Standard initializer-authoritative path: stream directly into the Metal shared buffer
+    // via F_NOCACHE pread without allocating an intermediate multi-GiB Vec<u8> copy.
     let alloc_len = align_up(
         alloc.nbytes.max(1) as usize,
         (alloc.alignment as usize).max(256),
     );
     let mut buffer = device.alloc_buffer(alloc_len)?;
-    buffer.as_bytes_mut().fill(0);
-
-    if !matching.is_empty() {
-        let materialized = materialize_allocation(alloc, initializers, authorized.container())?;
-        let copy_len = materialized.len().min(buffer.len());
-        buffer.as_bytes_mut()[..copy_len].copy_from_slice(&materialized[..copy_len]);
+    if matching.is_empty() {
+        buffer.as_bytes_mut().fill(0);
+    } else {
+        materialize_allocation_into(
+            alloc,
+            initializers,
+            authorized.container(),
+            buffer.as_bytes_mut(),
+        )?;
     }
 
     Ok(LiveAllocation {

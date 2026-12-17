@@ -107,19 +107,21 @@ impl SafetensorsFile {
         self.read_tensor_slice(name, 0, entry.len)
     }
 
-    /// Read a byte slice `[offset, offset + len)` within a named tensor.
-    pub fn read_tensor_slice(
+    /// Read a byte slice `[offset, offset + dst.len())` within a named tensor directly into `dst`
+    /// via `DirectFile::pread_exact` (`F_NOCACHE`), avoiding intermediate heap allocations.
+    pub fn read_tensor_slice_into(
         &self,
         name: &str,
         offset: u64,
-        len: u64,
-    ) -> Result<Vec<u8>, IngotError> {
+        dst: &mut [u8],
+    ) -> Result<(), IngotError> {
         let entry = self.header.tensors.get(name).ok_or_else(|| {
             IngotError::Safetensors(format!(
                 "tensor `{name}` not found in `{}`",
                 self.path.display()
             ))
         })?;
+        let len = dst.len() as u64;
         let end = offset.checked_add(len).ok_or_else(|| {
             IngotError::Safetensors(format!("tensor `{name}` slice offset overflow"))
         })?;
@@ -135,12 +137,53 @@ impl SafetensorsFile {
             .checked_add(entry.offset)
             .and_then(|v| v.checked_add(offset))
             .ok_or_else(|| IngotError::Safetensors("file offset overflow".to_string()))?;
+        if !dst.is_empty() {
+            self.file.pread_exact(file_off, dst)?;
+        }
+        Ok(())
+    }
+
+    /// Stream SHA-256 over a named tensor in 4 MiB `F_NOCACHE` chunks (O(1) RAM even for 10+ GiB tensors).
+    pub fn hash_tensor(&self, name: &str) -> Result<[u8; 32], IngotError> {
+        let entry = self.header.tensors.get(name).ok_or_else(|| {
+            IngotError::Safetensors(format!(
+                "tensor `{name}` not found in `{}`",
+                self.path.display()
+            ))
+        })?;
+        let base_off = self
+            .header
+            .data_start
+            .checked_add(entry.offset)
+            .ok_or_else(|| IngotError::Safetensors("file offset overflow".to_string()))?;
+        const CHUNK: usize = 4 * 1024 * 1024;
+        let mut buf = vec![0u8; (entry.len as usize).min(CHUNK)];
+        let mut hasher = Sha256::new();
+        let mut remaining = entry.len;
+        let mut off = base_off;
+        while remaining > 0 {
+            let take = (remaining as usize).min(buf.len());
+            self.file.pread_exact(off, &mut buf[..take])?;
+            hasher.update(&buf[..take]);
+            off += take as u64;
+            remaining -= take as u64;
+        }
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&hasher.finalize());
+        Ok(out)
+    }
+
+    /// Read a byte slice `[offset, offset + len)` within a named tensor.
+    pub fn read_tensor_slice(
+        &self,
+        name: &str,
+        offset: u64,
+        len: u64,
+    ) -> Result<Vec<u8>, IngotError> {
         let mut buf = vec![0u8; usize::try_from(len).map_err(|_| {
             IngotError::Safetensors(format!("slice length {len} exceeds usize"))
         })?];
-        if !buf.is_empty() {
-            self.file.pread_exact(file_off, &mut buf)?;
-        }
+        self.read_tensor_slice_into(name, offset, &mut buf)?;
         Ok(buf)
     }
 
@@ -256,7 +299,28 @@ pub fn write_aligned_safetensors(
     }
     header_bytes.resize(padded_header_len, b' ');
 
-    let mut out = File::create(path).map_err(|e| IngotError::io("create safetensors", e))?;
+    // Bypass macOS file page cache (`F_NOCACHE`) when writing large weight payloads (>= 1 MiB)
+    // so multi-10 GiB ingot exports do not bloat unified memory or drive swap.
+    let (direct_out, fallback_out) = if cursor >= 1024 * 1024 {
+        let raw_out = File::create(path).map_err(|e| IngotError::io("create safetensors", e))?;
+        match DirectFile::from_file_nocache(raw_out) {
+            Ok(df) => (Some(df), None),
+            Err(_) => (
+                None,
+                Some(File::create(path).map_err(|e| IngotError::io("create safetensors", e))?),
+            ),
+        }
+    } else {
+        (
+            None,
+            Some(File::create(path).map_err(|e| IngotError::io("create safetensors", e))?),
+        )
+    };
+    let mut out: &File = match (&direct_out, &fallback_out) {
+        (Some(df), _) => df.as_file(),
+        (None, Some(f)) => f,
+        (None, None) => unreachable!(),
+    };
     out.write_all(&(padded_header_len as u64).to_le_bytes())
         .map_err(|e| IngotError::io("write header len", e))?;
     out.write_all(&header_bytes)
@@ -770,13 +834,34 @@ impl IngotContainer {
         sf.read_tensor_slice(tensor, offset, len)
     }
 
-    /// Compute SHA-256 of the exact stored payload bytes for a given payload ID.
+    pub fn read_payload_slice_into(
+        &self,
+        payload_id: &[u8; 32],
+        offset: u64,
+        dst: &mut [u8],
+    ) -> Result<(), IngotError> {
+        let (file, tensor) = self.location_map.get(payload_id).ok_or_else(|| {
+            IngotError::Safetensors(format!("unknown payload id {}", hex::encode(payload_id)))
+        })?;
+        let sf = if file.is_empty() {
+            &self.primary
+        } else {
+            &self.companions[file]
+        };
+        sf.read_tensor_slice_into(tensor, offset, dst)
+    }
+
+    /// Compute SHA-256 of the exact stored payload bytes via streaming 4 MiB `F_NOCACHE` reads.
     pub fn hash_payload(&self, payload_id: &[u8; 32]) -> Result<[u8; 32], IngotError> {
-        let bytes = self.read_payload(payload_id)?;
-        let digest = Sha256::digest(&bytes);
-        let mut out = [0u8; 32];
-        out.copy_from_slice(&digest);
-        Ok(out)
+        let (file, tensor) = self.location_map.get(payload_id).ok_or_else(|| {
+            IngotError::Safetensors(format!("unknown payload id {}", hex::encode(payload_id)))
+        })?;
+        let sf = if file.is_empty() {
+            &self.primary
+        } else {
+            &self.companions[file]
+        };
+        sf.hash_tensor(tensor)
     }
 
     /// Keyless conversion from directory form to a single packed `.safetensors` file.
@@ -907,28 +992,32 @@ fn resolve_existing_companion_path(root: &Path, rel: &str) -> Result<PathBuf, In
     Ok(canonical_target)
 }
 
-/// Initializer-authoritative allocation materializer.
-///
-/// Allocates `alloc.nbytes` zeroed bytes, verifies all matching initializers are disjoint and
-/// in-bounds, and copies each initializer's payload slice into its `destination_offset`.
-/// Omitted regions remain explicitly zeroed.
-pub fn materialize_allocation(
+/// Initializer-authoritative allocation materializer writing directly into a caller-supplied
+/// destination buffer (e.g. a Metal `MTLBuffer`'s shared UMA backing store) with zero intermediate
+/// `Vec<u8>` copies.
+pub fn materialize_allocation_into(
     alloc: &Allocation,
     initializers: &[Initializer],
     container: &IngotContainer,
-) -> Result<Vec<u8>, IngotError> {
+    out: &mut [u8],
+) -> Result<(), IngotError> {
     let total = usize::try_from(alloc.nbytes).map_err(|_| {
         IngotError::ContractValidation(format!("allocation `{}` nbytes exceeds usize", alloc.name))
     })?;
+    if out.len() < total {
+        return Err(IngotError::ContractValidation(format!(
+            "destination buffer ({} B) smaller than allocation `{}` ({total} B)",
+            out.len(),
+            alloc.name
+        )));
+    }
     let mut matching: Vec<&Initializer> = initializers
         .iter()
         .filter(|i| i.allocation_id == alloc.id)
         .collect();
     matching.sort_unstable_by_key(|i| i.destination_offset);
 
-    let mut out = vec![0u8; total];
     let mut prev_end = 0u64;
-
     for init in matching {
         let slice = init
             .source
@@ -961,13 +1050,38 @@ pub fn materialize_allocation(
         let pid: [u8; 32] = slice.payload_id.as_slice().try_into().map_err(|_| {
             IngotError::ContractValidation("initializer payload_id must be 32 bytes".to_string())
         })?;
-        let bytes = container.read_payload_slice(&pid, slice.offset, slice.nbytes)?;
         let dst_start = init.destination_offset as usize;
         let dst_end = end as usize;
-        out[dst_start..dst_end].copy_from_slice(&bytes);
+        // Zero any omitted gap before this initializer (omitted regions remain zeroed).
+        let prev_u = prev_end as usize;
+        if dst_start > prev_u {
+            out[prev_u..dst_start].fill(0);
+        }
+        container.read_payload_slice_into(&pid, slice.offset, &mut out[dst_start..dst_end])?;
         prev_end = end;
     }
+    let prev_u = prev_end as usize;
+    if prev_u < out.len() {
+        out[prev_u..].fill(0);
+    }
+    Ok(())
+}
 
+/// Initializer-authoritative allocation materializer.
+///
+/// Allocates `alloc.nbytes` zeroed bytes, verifies all matching initializers are disjoint and
+/// in-bounds, and copies each initializer's payload slice into its `destination_offset`.
+/// Omitted regions remain explicitly zeroed.
+pub fn materialize_allocation(
+    alloc: &Allocation,
+    initializers: &[Initializer],
+    container: &IngotContainer,
+) -> Result<Vec<u8>, IngotError> {
+    let total = usize::try_from(alloc.nbytes).map_err(|_| {
+        IngotError::ContractValidation(format!("allocation `{}` nbytes exceeds usize", alloc.name))
+    })?;
+    let mut out = vec![0u8; total];
+    materialize_allocation_into(alloc, initializers, container, &mut out)?;
     Ok(out)
 }
 

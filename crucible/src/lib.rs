@@ -15,6 +15,7 @@ pub mod qualification;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use pyo3::buffer::PyBuffer;
 use pyo3::prelude::*;
 #[cfg(feature = "qualification")]
 use pyo3::types::PyBytes;
@@ -28,10 +29,10 @@ use crate::arena::{
 };
 use crate::error::CrucibleError;
 use crate::export::{
-    export_ingot_native_with_speculative, generate_ed25519_keypair_native, verify_ingot_native,
+    export_ingot_native_slices, generate_ed25519_keypair_native, verify_ingot_native,
 };
 #[cfg(test)]
-use crate::export::export_ingot_native;
+use crate::export::{export_ingot_native, export_ingot_native_with_speculative};
 #[cfg(feature = "qualification")]
 use crate::qualification::{
     ReplayArgBindingSpec, ReplayOpSpec, ReplaySession, DEFAULT_POISON_PATTERN_U32,
@@ -317,6 +318,65 @@ fn compile_mtl4_archive(
 /// `packed` form) with embedded zstd-chunked `MTL4Archive`, optional `SerializedProgramBundle`
 /// (`ExecutableKind::Program`), and optional SHA-256 authenticated `FrontendAsset`s, sign with
 /// Ed25519 `ProtectedCore`, and return exact digest & path metadata.
+/// Raw read-only slice backed by a pinned `PyBuffer<u8>` or owned `Vec<u8>` that outlives
+/// `py.detach(...)` during `export_ingot`.
+#[derive(Copy, Clone)]
+struct PinnedSlice {
+    ptr: *const u8,
+    len: usize,
+}
+
+// SAFETY: The backing `PyBuffer<u8>` (locked by Python's buffer protocol) or `Vec<u8>` stays
+// pinned and immutable on the calling stack until after `py.detach(...)` completes.
+unsafe impl Send for PinnedSlice {}
+unsafe impl Sync for PinnedSlice {}
+
+impl PinnedSlice {
+    #[inline]
+    unsafe fn as_slice<'a>(self) -> &'a [u8] {
+        if self.len == 0 {
+            &[]
+        } else {
+            // SAFETY: Caller guarantees the backing buffer is valid and immutable for `'a`.
+            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+        }
+    }
+}
+
+fn pin_py_bytes_dict(
+    dict: &Bound<'_, PyDict>,
+    pinned_bufs: &mut Vec<PyBuffer<u8>>,
+    owned_fallbacks: &mut Vec<Vec<u8>>,
+) -> PyResult<BTreeMap<String, PinnedSlice>> {
+    let mut map: BTreeMap<String, PinnedSlice> = BTreeMap::new();
+    for (k, v) in dict.iter() {
+        let name: String = k.extract()?;
+        if let Ok(buf) = PyBuffer::<u8>::get(&v) {
+            if buf.is_c_contiguous() && buf.item_size() == 1 {
+                let len = buf.len_bytes();
+                let ptr = if len == 0 {
+                    std::ptr::NonNull::<u8>::dangling().as_ptr()
+                } else {
+                    buf.buf_ptr() as *const u8
+                };
+                pinned_bufs.push(buf);
+                map.insert(name, PinnedSlice { ptr, len });
+                continue;
+            }
+        }
+        let bytes: Vec<u8> = v.extract()?;
+        let len = bytes.len();
+        let ptr = if len == 0 {
+            std::ptr::NonNull::<u8>::dangling().as_ptr()
+        } else {
+            bytes.as_ptr()
+        };
+        owned_fallbacks.push(bytes);
+        map.insert(name, PinnedSlice { ptr, len });
+    }
+    Ok(map)
+}
+
 #[pyfunction]
 #[pyo3(signature = (contract_json, payloads, archive_path, output_path, output_format, signing_key_hex=None, publisher_id=None, program_bundle_json=None, frontend_assets=None, speculative=None))]
 #[allow(clippy::too_many_arguments)]
@@ -333,24 +393,19 @@ fn export_ingot(
     frontend_assets: Option<&Bound<'_, PyDict>>,
     speculative: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Py<PyAny>> {
-    let mut payload_map: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    for (k, v) in payloads.iter() {
-        let name: String = k.extract()?;
-        let bytes: Vec<u8> = v.extract()?;
-        payload_map.insert(name, bytes);
-    }
-    let mut assets_map: Option<BTreeMap<String, Vec<u8>>> = None;
-    if let Some(adict) = frontend_assets {
-        let mut m = BTreeMap::new();
-        for (k, v) in adict.iter() {
-            let name: String = k.extract()?;
-            let bytes: Vec<u8> = v.extract()?;
-            m.insert(name, bytes);
+    // Pin Python `bytes`/`bytearray`/`memoryview` buffers zero-copy so exporting a 30+ GiB
+    // model never allocates a duplicate Rust copy.
+    let mut pinned_bufs: Vec<PyBuffer<u8>> = Vec::with_capacity(payloads.len());
+    let mut owned_fallbacks: Vec<Vec<u8>> = Vec::new();
+    let payload_ptrs = pin_py_bytes_dict(payloads, &mut pinned_bufs, &mut owned_fallbacks)?;
+
+    let asset_ptrs: Option<BTreeMap<String, PinnedSlice>> = match frontend_assets {
+        Some(adict) => {
+            let m = pin_py_bytes_dict(adict, &mut pinned_bufs, &mut owned_fallbacks)?;
+            if m.is_empty() { None } else { Some(m) }
         }
-        if !m.is_empty() {
-            assets_map = Some(m);
-        }
-    }
+        None => None,
+    };
     let speculative_json: Option<String> = match speculative {
         None => None,
         Some(obj) if obj.is_none() => None,
@@ -366,19 +421,32 @@ fn export_ingot(
     let arch_path = archive_path.map(PathBuf::from);
     let out_path = PathBuf::from(output_path);
     let report = py.detach(|| {
-        export_ingot_native_with_speculative(
+        // SAFETY: `pinned_bufs` and `owned_fallbacks` remain alive and unmodified until
+        // after `py.detach` returns.
+        let payload_slices: BTreeMap<String, &[u8]> = payload_ptrs
+            .iter()
+            .map(|(k, ps)| (k.clone(), unsafe { ps.as_slice() }))
+            .collect();
+        let asset_slices: Option<BTreeMap<String, &[u8]>> = asset_ptrs.as_ref().map(|m| {
+            m.iter()
+                .map(|(k, ps)| (k.clone(), unsafe { ps.as_slice() }))
+                .collect()
+        });
+        export_ingot_native_slices(
             &contract_json,
-            &payload_map,
+            &payload_slices,
             arch_path.as_deref(),
             &out_path,
             &output_format,
             signing_key_hex.as_deref(),
             publisher_id.as_deref(),
             program_bundle_json.as_deref(),
-            assets_map.as_ref(),
+            asset_slices.as_ref(),
             speculative_json.as_deref(),
         )
     })?;
+    drop(pinned_bufs);
+    drop(owned_fallbacks);
     serialize_to_py(py, &report)
 }
 

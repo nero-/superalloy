@@ -44,7 +44,7 @@
   "checkpoint_dir": "/Users/jg/.cache/superalloy/models/Qwen4-35B-A3B-LIL-QAD",
   "draft_checkpoint_dir": null,
   "draft_validated": false,
-  "export_seconds": 104.354,
+  "export_seconds": 115.533,
   "gates": {
     "all_passed": true,
     "canonical_35b_residency_pass": true,
@@ -58,9 +58,11 @@
   "mode": "real_checkpoint",
   "mtp_expert_format": "nvfp4_per_expert",
   "mxfp8_linear_count": 375,
+  "ple_active": true,
   "ple_format": "nvfp4",
-  "ple_sidecar_path": "/Users/jg/.cache/superalloy/ingots/qwen4-35b-qad-none/ple_ssd_sidecar.bin",
-  "ple_storage": "ssd",
+  "ple_rows": 160003584,
+  "ple_sidecar_path": null,
+  "ple_storage": "uma",
   "quant_algo": "MIXED_PRECISION",
   "schema_version": 1,
   "serve_smoke": {
@@ -68,7 +70,7 @@
     "passed": true
   },
   "speculative_method": "none",
-  "timestamp_utc": "2026-12-17T02:49:19.358380+00:00",
-  "total_weight_bytes": 21845633536,
-  "weight_bytes_per_decode_step": 3275233536
+  "timestamp_utc": "2026-12-17T08:50:56.160253+00:00",
+  "total_weight_bytes": 33408002840,
+  "weight_bytes_per_decode_step": 3317340416
 }

@@ -29,7 +29,7 @@
   "checkpoint_dir": "/Users/jg/.cache/superalloy/models/Inkling-2-Mini",
   "draft_checkpoint_dir": null,
   "draft_validated": false,
-  "export_seconds": 69.715,
+  "export_seconds": 75.214,
   "gates": {
     "all_passed": true,
     "checkpoint_validated": true,
@@ -46,5 +46,5 @@
     "passed": true
   },
   "speculative_method": "mtp",
-  "timestamp_utc": "2026-12-17T02:19:12.975038+00:00"
+  "timestamp_utc": "2026-12-17T07:46:01.044556+00:00"
 }

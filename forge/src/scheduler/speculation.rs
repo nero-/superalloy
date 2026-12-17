@@ -18,10 +18,17 @@ pub const MAX_WEIGHT: f64 = 128.0;
 pub const HALF_LIFE_TOKENS: f64 = 128.0;
 
 /// Population-wide prefix-survival prior across all recent speculative traffic.
+///
+/// Starts from the geometric `0.5^d` prior with pseudo-count [`INITIAL_WEIGHT`] (`2.0`) and
+/// uses exact conjugate Beta-Bernoulli warmup (`weight = 1 / min(count + 1, 64)`) so cold-start
+/// servers adapt to a model's true draft quality in 2–3 steps while smoothly converging to
+/// Hyperflare's steady-state `POPULATION_EMA_WEIGHT = 1/64`.
 #[derive(Debug, Clone)]
 pub struct PopulationPrior {
     /// `means[d]` is the population survival estimate for draft position `d + 1` (`d = 0..MAX_DRAFT_DEPTH`).
     means: [f64; MAX_DRAFT_DEPTH],
+    /// Accumulated effective sample weight per draft depth, capped at `1 / POPULATION_EMA_WEIGHT = 64.0`.
+    counts: [f64; MAX_DRAFT_DEPTH],
 }
 
 impl Default for PopulationPrior {
@@ -36,7 +43,10 @@ impl PopulationPrior {
         for (i, slot) in means.iter_mut().enumerate() {
             *slot = 0.5f64.powi((i + 1) as i32);
         }
-        Self { means }
+        Self {
+            means,
+            counts: [INITIAL_WEIGHT; MAX_DRAFT_DEPTH],
+        }
     }
 
     #[inline]
@@ -48,7 +58,11 @@ impl PopulationPrior {
     pub fn observe(&mut self, depth_idx: usize, value: f64) {
         if let Some(slot) = self.means.get_mut(depth_idx) {
             let clamped = value.clamp(0.0, 1.0);
-            *slot = (1.0 - POPULATION_EMA_WEIGHT) * (*slot) + POPULATION_EMA_WEIGHT * clamped;
+            let max_count = 1.0 / POPULATION_EMA_WEIGHT;
+            let new_count = (self.counts[depth_idx] + 1.0).min(max_count);
+            let alpha = 1.0 / new_count;
+            *slot = (1.0 - alpha) * (*slot) + alpha * clamped;
+            self.counts[depth_idx] = new_count;
         }
     }
 }
@@ -159,5 +173,35 @@ impl AcceptanceProfile {
         let new_w = (w + 1.0).min(MAX_WEIGHT);
         self.means[d] = (self.means[d] * w + obs) / (w + 1.0);
         self.weights[d] = new_w;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn population_prior_warms_up_then_converges_to_steady_state_ema() {
+        let mut pop = PopulationPrior::new();
+        let initial_exp = AcceptanceProfile::from_population(&pop).expected_output(8, 1.0, 8);
+        assert!((initial_exp - (2.0 - 0.5f64.powi(7))).abs() < 1e-9);
+
+        // 3 strong speculative steps should quickly raise expected output past 4.5 tok/step.
+        for _ in 0..3 {
+            for d in 0..7 {
+                pop.observe(d, 1.0);
+            }
+        }
+        let warm_exp = AcceptanceProfile::from_population(&pop).expected_output(8, 1.0, 8);
+        assert!(warm_exp > 5.0, "expected rapid warmup > 5.0, got {warm_exp}");
+
+        // After 64 observations, step weight equals exact POPULATION_EMA_WEIGHT (1/64).
+        for _ in 0..64 {
+            pop.observe(0, 1.0);
+        }
+        let before = pop.survival_at(0);
+        pop.observe(0, 0.0);
+        let after = pop.survival_at(0);
+        assert!((after - before * (1.0 - POPULATION_EMA_WEIGHT)).abs() < 1e-12);
     }
 }
