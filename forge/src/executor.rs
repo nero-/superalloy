@@ -287,9 +287,9 @@ pub struct PipeliningContext {
 
 impl PipeliningContext {
     /// Strict two-frame pipelining rule:
-    /// `inflight = 2` is allowed ONLY for unconstrained `Decode` and `Speculative`.
-    /// All other operations, constraints, host stops, unknown/stale costs, and phase
-    /// transitions enforce `inflight == 1` (and non-pipelineable ops require draining to 0 first).
+    /// `inflight = 2` is allowed ONLY for unconstrained `Decode` and `Speculative` steps.
+    /// Heavy `Prefill` chunks (up to 2048 tokens) stay at `inflight == 1` so two multi-second
+    /// chunks never overlap inside macOS's desktop Metal GPU watchdog timer.
     pub fn max_inflight(&self) -> usize {
         let kind_allows_two = matches!(
             self.program_kind,
@@ -368,6 +368,9 @@ pub struct ProgramExecutor {
     /// Pending staged copies for the next frame submission.
     pending_copies: Vec<StagedCopy>,
     staging_cursor: usize,
+    /// Pre-allocated reusable command list scratch buffer for staged-copy + prepared-program
+    /// submission (eliminates per-step `Program` / per-op `Vec` allocations).
+    staged_program: Program,
     shared_event: SharedEvent,
     counter_heap: CounterHeap,
     timestamp_buf: Buffer,
@@ -423,6 +426,13 @@ impl ProgramExecutor {
             .programs()
             .iter()
             .map(|p| p.quench_program.len())
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let max_bindings = model
+            .programs()
+            .iter()
+            .map(|p| p.quench_program.bindings().len())
             .max()
             .unwrap_or(1)
             .max(1);
@@ -487,6 +497,7 @@ impl ProgramExecutor {
             _exec_residency: exec_residency,
             pending_copies: Vec::with_capacity(16),
             staging_cursor: 0,
+            staged_program: Program::with_capacity(max_ops + 32, max_bindings + 64),
             shared_event,
             counter_heap,
             timestamp_buf,
@@ -743,9 +754,10 @@ impl ProgramExecutor {
                     Some((metal_commit_error_cb, err_ctx_ptr)),
                 )
             } else {
-                // Build combined program with GPU-side staged BufferCopies + DeviceFlush barrier
-                // preceding the prepared model ops (zero Metal allocations!).
-                let combined = build_staged_program(
+                // Assemble staged BufferCopies + DeviceFlush barrier + prepared model ops into
+                // the pre-allocated reusable `staged_program` scratch buffer (zero per-step allocs!).
+                build_staged_program_into(
+                    &mut self.staged_program,
                     &self.staging_bufs[frame_index],
                     &copies,
                     model,
@@ -755,14 +767,14 @@ impl ProgramExecutor {
                 let eff_split = if ops_split == 0 {
                     0
                 } else {
-                    ops_split.max(combined.len().div_ceil(n_cbs) as u32)
+                    ops_split.max(self.staged_program.len().div_ceil(n_cbs) as u32)
                 };
                 model.queue.submit_program_raw(
                     &self.allocators[frame_index],
                     &self.cmd_buf_ptrs[frame_index],
                     eff_split,
                     model.pipeline_ptrs(),
-                    &combined,
+                    &self.staged_program,
                     Some((&self.counter_heap, ts_start_idx, ts_resolve_addr)),
                     Some((&self.shared_event, fence)),
                     Some((metal_commit_error_cb, err_ctx_ptr)),
@@ -947,23 +959,21 @@ impl ProgramExecutor {
     }
 }
 
-fn build_staged_program(
+fn build_staged_program_into(
+    out: &mut Program,
     staging_buf: &Buffer,
     copies: &[StagedCopy],
     model: &NativeModel,
     base_prog: &Program,
-) -> Result<Program, ForgeError> {
-    use superalloy_quench::{ArgBinding, BarrierMode, OpType};
+) -> Result<(), ForgeError> {
+    use superalloy_quench::BarrierMode;
 
-    let mut prog = Program::with_capacity(
-        copies.len() + base_prog.ops().len(),
-        copies.len() * 2 + base_prog.bindings().len(),
-    );
+    out.clear();
     for c in copies {
         let dst = model.allocation(c.dst_alloc_id).ok_or_else(|| {
             ForgeError::Contract(format!("staged copy target allocation {} missing", c.dst_alloc_id))
         })?;
-        prog.push_buffer_copy(
+        out.push_buffer_copy(
             staging_buf,
             c.src_offset,
             &dst.buffer,
@@ -972,42 +982,6 @@ fn build_staged_program(
             BarrierMode::None,
         );
     }
-    let raw_bindings = base_prog.bindings();
-    for (idx, op) in base_prog.ops().iter().enumerate() {
-        let barrier = if idx == 0 {
-            BarrierMode::DeviceFlush
-        } else {
-            match op.barrier_before {
-                1 => BarrierMode::ExecOnly,
-                2 => BarrierMode::DeviceFlush,
-                _ => BarrierMode::None,
-            }
-        };
-        let b_start = op.arg_offset as usize;
-        let b_end = b_start + (op.arg_count as usize);
-        let slice = &raw_bindings[b_start..b_end];
-        if op.op_type == OpType::ComputeDispatch as u32 {
-            let mut args = Vec::with_capacity(slice.len());
-            for rb in slice {
-                if rb.kind == superalloy_quench::ArgKind::ResourceId as u8 {
-                    if let Some(t) = model.tensor_by_resource_id(rb.value) {
-                        args.push(ArgBinding::tensor(rb.slot, t));
-                    } else {
-                        args.push(ArgBinding::gpu_address(rb.slot, rb.value));
-                    }
-                } else {
-                    args.push(ArgBinding::gpu_address(rb.slot, rb.value));
-                }
-            }
-            prog.push_dispatch(
-                op.pipeline_idx,
-                op.grid,
-                op.tg,
-                op.tg_mem_bytes,
-                barrier,
-                &args,
-            );
-        }
-    }
-    Ok(prog)
+    out.append_program_with_first_barrier(base_prog, BarrierMode::DeviceFlush);
+    Ok(())
 }

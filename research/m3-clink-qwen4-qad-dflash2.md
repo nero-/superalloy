@@ -1,16 +1,32 @@
-## CLINK — superalloy Observatory  ·  `local-inference-lab/Qwen4-35B-A3B-NVFP4`
+## CLINK — superalloy Observatory  ·  `qwen4-35b-qad-dflash2`
 > **Apple M5 Pro** `Mac17,9` (20c GPU, 64 GiB UMA) · mode `apple-silicon`
--# `C1` · seed `42` · agg `ovl` · tool `clink v0.1.0`
+-# `Standard` · seed `42` · agg `ovl` · tool `clink v0.1.0`
 
-**Smoke** `19/19`  ·  **C1** `159.9 t/s`
+**Smoke** `19/19`  ·  **Prefill** `1969 t/s`  ·  **C1** `85.3 t/s`
 
 ```text
+PREFILL · cold sweep
+──────────────────────────────────────────────────
+Len                TTFT     tok/s  Cold  Ndl
+512               743ms       788   YES   OK
+rand-624          781ms       865   YES   OK
+1K                848ms      1262   YES   OK
+rand-1472         925ms      1633   YES   OK
+chunk-1 (2047)    1.06s      1969   YES   OK
+2K                1.06s      1966   YES   OK
+chunk+1 (2049)    1.06s      1965   YES   OK
+rand-3824         2.22s      1754   YES   OK
+4K                2.32s      1788   YES   OK
+8K                5.73s      1435   YES   OK
+Warm temper prefix: cold=4526.8ms warm=173.8ms speedup=26.04x reused=6720 tok branch_ok=true
+Deep-ctx retention: 32K/8K=--  128K/8K=--
+
 DECODE · 4-Domain Sweep (AGG:OVL)
 ──────────────────────────────────────────────────
 Domain      C     Agg    /Req  Stp/s  Alpha  ITLp95
-Prose     C1    134.2   134.2   21.3   5.70  37.7ms
-STEM      C1    159.9   159.9   25.4   6.10  36.8ms
-Business  C1    131.1   131.1   20.8   5.70  39.6ms
-Coding    C1    120.5   120.5   24.9   4.69  39.7ms
+Prose     C1     71.8    71.8   26.7   2.66  38.3ms
+STEM      C1     78.4    78.4   27.7   2.83  37.4ms
+Business  C1     85.3    85.3   27.1   3.15  38.4ms
+Coding    C1     70.1    70.1   26.9   2.58  38.4ms
 
 ```

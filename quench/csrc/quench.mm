@@ -1549,9 +1549,13 @@ extern "C" QuenchStatus quench_submit_program(
                     on_error_cb(st, msg, cb_ctx);
                 }
             }];
-            [q->queue commit:commit_cbs count:used_cbs options:opts];
+            for (size_t i = 0; i < used_cbs; ++i) {
+                [q->queue commit:&commit_cbs[i] count:1 options:opts];
+            }
         } else {
-            [q->queue commit:commit_cbs count:used_cbs];
+            for (size_t i = 0; i < used_cbs; ++i) {
+                [q->queue commit:&commit_cbs[i] count:1];
+            }
         }
 
         if (fence_event != nullptr) {

@@ -11,7 +11,7 @@
 //! - `POST /v1/responses` (JSON + SSE) & `GET /v1/responses` (WebSocket `#899`)
 //! - `POST /v1/messages` & `POST /v1/messages/count_tokens`
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -29,7 +29,8 @@ use serde_json::{json, Value};
 
 use crate::error::ForgeError;
 use crate::frontend::{
-    pack_image_data_uris, ChatMessage, CompiledGrammar, ParsedToolCall, StopConfig,
+    detect_output_start, pack_image_data_uris, ChatMessage, CompiledGrammar, OutputStart,
+    ParsedToolCall, StopConfig,
 };
 use crate::runtime::{EngineHandle, InferenceRequest, StreamEvent};
 use crate::scheduler::FinishReason;
@@ -318,6 +319,8 @@ struct ChatMessageInput {
     role: String,
     #[serde(default)]
     content: Value,
+    #[serde(default, alias = "reasoning")]
+    reasoning_content: Option<String>,
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
@@ -399,6 +402,7 @@ fn normalize_chat_messages(
         messages.push(ChatMessage {
             role: m.role.clone(),
             content: text,
+            reasoning_content: m.reasoning_content.clone(),
             name: m.name.clone(),
             tool_call_id: m.tool_call_id.clone(),
             tool_calls: canonicalize_tool_calls(m.tool_calls.as_ref()),
@@ -448,6 +452,54 @@ struct ChatCompletionsRequest {
     return_token_timestamps: bool,
     #[serde(default)]
     core_parameters: Option<BTreeMap<String, f32>>,
+    #[serde(default)]
+    reasoning_effort: Option<String>,
+    #[serde(default)]
+    enable_thinking: Option<bool>,
+    #[serde(default)]
+    preserve_thinking: Option<bool>,
+    #[serde(default)]
+    thinking: Option<Value>,
+    #[serde(default)]
+    chat_template_kwargs: Option<BTreeMap<String, Value>>,
+}
+
+fn build_template_kwargs(
+    reasoning_effort: Option<String>,
+    enable_thinking: Option<bool>,
+    preserve_thinking: Option<bool>,
+    thinking: Option<Value>,
+    chat_template_kwargs: Option<BTreeMap<String, Value>>,
+) -> Option<BTreeMap<String, Value>> {
+    let mut map = chat_template_kwargs.unwrap_or_default();
+    if let Some(t) = thinking {
+        if !map.contains_key("enable_thinking") {
+            if let Some(b) = t.as_bool() {
+                map.insert("enable_thinking".to_string(), json!(b));
+            } else if let Some(ty) = t.get("type").and_then(Value::as_str) {
+                if ty == "disabled" {
+                    map.insert("enable_thinking".to_string(), json!(false));
+                } else if ty == "enabled" {
+                    map.insert("enable_thinking".to_string(), json!(true));
+                }
+            }
+        }
+        map.insert("thinking".to_string(), t);
+    }
+    if let Some(et) = enable_thinking {
+        map.insert("enable_thinking".to_string(), json!(et));
+    }
+    if let Some(pt) = preserve_thinking {
+        map.insert("preserve_thinking".to_string(), json!(pt));
+    }
+    if let Some(re) = reasoning_effort {
+        map.insert("reasoning_effort".to_string(), json!(re));
+    }
+    if map.is_empty() {
+        None
+    } else {
+        Some(map)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -547,14 +599,41 @@ async fn chat_completions_handler(
             Err(e) => return error_response(e),
         }
     };
-    let rendered = match engine.chat_template.render_with_cuts(
+    let grammar = match extract_grammar(req.response_format.as_ref(), req.tools.as_ref()) {
+        Ok(g) => g,
+        Err(e) => return error_response(e),
+    };
+    let effective_enable_thinking = if grammar.is_some() && req.enable_thinking.is_none() {
+        Some(false)
+    } else {
+        req.enable_thinking
+    };
+    let template_kwargs = build_template_kwargs(
+        req.reasoning_effort,
+        effective_enable_thinking,
+        req.preserve_thinking,
+        req.thinking,
+        req.chat_template_kwargs,
+    );
+    let rendered = match engine.chat_template.render_with_cuts_and_kwargs(
         &normalized_messages,
         req.tools.as_ref(),
         true,
+        template_kwargs.as_ref(),
         &engine.tokenizer,
     ) {
         Ok(r) => r,
         Err(e) => return error_response(e),
+    };
+    let initial_start = if grammar.is_some() {
+        OutputStart::Content
+    } else {
+        detect_output_start(
+            engine.info.frontend_contract.as_ref(),
+            &rendered.text,
+            &rendered.tokens,
+            &engine.tokenizer,
+        )
     };
     let token_stops = req
         .stop_token_ids
@@ -563,10 +642,6 @@ async fn chat_completions_handler(
     let string_stops = req.stop.map(StopField::into_vec).unwrap_or_default();
     let stops = match StopConfig::new(token_stops, string_stops) {
         Ok(s) => s,
-        Err(e) => return error_response(e),
-    };
-    let grammar = match extract_grammar(req.response_format.as_ref(), req.tools.as_ref()) {
-        Ok(g) => g,
         Err(e) => return error_response(e),
     };
 
@@ -581,6 +656,8 @@ async fn chat_completions_handler(
     };
     let infer = InferenceRequest {
         prompt_tokens: rendered.tokens,
+        message_cuts: rendered.message_cuts,
+        initial_start,
         max_output_tokens: max_output,
         sampling,
         core_parameters,
@@ -625,6 +702,7 @@ async fn chat_completions_handler(
     let mut all_ts: Vec<u64> = Vec::new();
     let mut finish_reason = FinishReason::Stop;
     let mut prompt_tokens = 0usize;
+    let mut cached_prompt_tokens = 0usize;
     let mut completion_tokens = 0usize;
 
     while let Some(ev) = rx.recv().await {
@@ -649,10 +727,12 @@ async fn chat_completions_handler(
             StreamEvent::Done {
                 finish_reason: fr,
                 prompt_tokens: pt,
+                cached_prompt_tokens: cpt,
                 completion_tokens: ct,
             } => {
                 finish_reason = fr;
                 prompt_tokens = pt;
+                cached_prompt_tokens = cpt;
                 completion_tokens = ct;
                 break;
             }
@@ -699,6 +779,9 @@ async fn chat_completions_handler(
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": prompt_tokens + completion_tokens,
+            "prompt_tokens_details": {
+                "cached_tokens": cached_prompt_tokens,
+            }
         }
     }))
     .into_response()
@@ -735,8 +818,8 @@ fn build_chat_sse_stream(
     };
 
     futures_util::stream::unfold(
-        (rx, false, 0u8, guard),
-        move |(mut rx, mut role_sent, mut done_stage, mut guard)| {
+        (rx, false, false, 0u8, guard),
+        move |(mut rx, mut role_sent, mut had_tool_calls, mut done_stage, mut guard)| {
             let id = id.clone();
             let model_name = model_name.clone();
             async move {
@@ -747,7 +830,7 @@ fn build_chat_sse_stream(
                     done_stage = 2;
                     return Some((
                         Ok(Event::default().data("[DONE]")),
-                        (rx, role_sent, done_stage, guard),
+                        (rx, role_sent, had_tool_calls, done_stage, guard),
                     ));
                 }
                 match rx.recv().await {
@@ -772,6 +855,7 @@ fn build_chat_sse_stream(
                             delta.insert("reasoning_content".to_string(), json!(reasoning));
                         }
                         if !tool_calls.is_empty() {
+                            had_tool_calls = true;
                             delta.insert(
                                 "tool_calls".to_string(),
                                 format_tool_calls_json(&tool_calls),
@@ -796,11 +880,12 @@ fn build_chat_sse_stream(
                             "choices": [choice],
                         });
                         let ev = Event::default().data(chunk.to_string());
-                        Some((Ok(ev), (rx, role_sent, done_stage, guard)))
+                        Some((Ok(ev), (rx, role_sent, had_tool_calls, done_stage, guard)))
                     }
                     Some(StreamEvent::Done {
                         finish_reason,
                         prompt_tokens,
+                        cached_prompt_tokens,
                         completion_tokens,
                     }) => {
                         guard.completed = true;
@@ -813,17 +898,20 @@ fn build_chat_sse_stream(
                             "choices": [{
                                 "index": 0,
                                 "delta": {},
-                                "finish_reason": finish_reason_str(finish_reason, false),
+                                "finish_reason": finish_reason_str(finish_reason, had_tool_calls),
                             }],
                             "usage": {
                                 "prompt_tokens": prompt_tokens,
                                 "completion_tokens": completion_tokens,
                                 "total_tokens": prompt_tokens + completion_tokens,
+                                "prompt_tokens_details": {
+                                    "cached_tokens": cached_prompt_tokens,
+                                }
                             }
                         });
                         Some((
                             Ok(Event::default().data(chunk.to_string())),
-                            (rx, role_sent, done_stage, guard),
+                            (rx, role_sent, had_tool_calls, done_stage, guard),
                         ))
                     }
                     Some(StreamEvent::Error { message, poisoned }) => {
@@ -837,7 +925,7 @@ fn build_chat_sse_stream(
                             }
                         });
                         let ev = Event::default().event("error").data(payload.to_string());
-                        Some((Ok(ev), (rx, role_sent, done_stage, guard)))
+                        Some((Ok(ev), (rx, role_sent, had_tool_calls, done_stage, guard)))
                     }
                     None => None,
                 }
@@ -913,6 +1001,8 @@ async fn completions_handler(
     };
     let infer = InferenceRequest {
         prompt_tokens: tokens,
+        message_cuts: Vec::new(),
+        initial_start: OutputStart::Content,
         max_output_tokens: req.max_tokens.unwrap_or(128).max(1),
         sampling,
         core_parameters,
@@ -985,6 +1075,7 @@ async fn completions_handler(
     let mut token_ids = Vec::new();
     let mut finish_reason = FinishReason::Stop;
     let mut pt = 0;
+    let mut cached_pt = 0;
     let mut ct = 0;
     while let Some(ev) = rx.recv().await {
         match ev {
@@ -1001,10 +1092,12 @@ async fn completions_handler(
             StreamEvent::Done {
                 finish_reason: fr,
                 prompt_tokens,
+                cached_prompt_tokens,
                 completion_tokens,
             } => {
                 finish_reason = fr;
                 pt = prompt_tokens;
+                cached_pt = cached_prompt_tokens;
                 ct = completion_tokens;
                 break;
             }
@@ -1037,6 +1130,9 @@ async fn completions_handler(
             "prompt_tokens": pt,
             "completion_tokens": ct,
             "total_tokens": pt + ct,
+            "prompt_tokens_details": {
+                "cached_tokens": cached_pt,
+            }
         }
     }))
     .into_response()
@@ -1068,6 +1164,7 @@ fn input_value_to_messages(input: &Value) -> Vec<ChatMessage> {
         return vec![ChatMessage {
             role: "user".to_string(),
             content: s.to_string(),
+            reasoning_content: None,
             name: None,
             tool_call_id: None,
             tool_calls: None,
@@ -1086,9 +1183,15 @@ fn input_value_to_messages(input: &Value) -> Vec<ChatMessage> {
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .unwrap_or_else(|| item.to_string());
+            let reasoning_content = item
+                .get("reasoning_content")
+                .or_else(|| item.get("reasoning"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
             msgs.push(ChatMessage {
                 role,
                 content,
+                reasoning_content,
                 name: None,
                 tool_call_id: None,
                 tool_calls: None,
@@ -1101,6 +1204,7 @@ fn input_value_to_messages(input: &Value) -> Vec<ChatMessage> {
     vec![ChatMessage {
         role: "user".to_string(),
         content: input.to_string(),
+        reasoning_content: None,
         name: None,
         tool_call_id: None,
         tool_calls: None,
@@ -1149,8 +1253,16 @@ async fn responses_http_handler(
         Ok(m) => m,
         Err(e) => return error_response(e),
     };
+    let initial_start = detect_output_start(
+        engine.info.frontend_contract.as_ref(),
+        &rendered.text,
+        &rendered.tokens,
+        &engine.tokenizer,
+    );
     let infer = InferenceRequest {
         prompt_tokens: rendered.tokens,
+        message_cuts: rendered.message_cuts,
+        initial_start,
         max_output_tokens: req.max_output_tokens.unwrap_or(256).max(1),
         sampling,
         core_parameters,
@@ -1169,11 +1281,17 @@ async fn responses_http_handler(
 
     if req.stream {
         let stream = futures_util::stream::unfold(
-            (rx, false, false, String::new()),
-            move |(mut rx, mut created_sent, mut done, mut acc)| {
+            (rx, false, false, String::new(), VecDeque::<Event>::new()),
+            move |(mut rx, mut created_sent, mut done, mut acc, mut pending)| {
                 let resp_id = resp_id.clone();
                 let model_name = model_name.clone();
                 async move {
+                    if let Some(ev) = pending.pop_front() {
+                        return Some((
+                            Ok::<Event, Infallible>(ev),
+                            (rx, created_sent, done, acc, pending),
+                        ));
+                    }
                     if done {
                         return None;
                     }
@@ -1188,57 +1306,88 @@ async fn responses_http_handler(
                                 })
                                 .to_string(),
                             );
-                        return Some((Ok::<Event, Infallible>(ev), (rx, created_sent, done, acc)));
+                        return Some((
+                            Ok::<Event, Infallible>(ev),
+                            (rx, created_sent, done, acc, pending),
+                        ));
                     }
-                    match rx.recv().await {
-                        Some(StreamEvent::Delta { content, .. }) => {
-                            acc.push_str(&content);
-                            let ev = Event::default()
-                                .event("response.output_text.delta")
-                                .data(
-                                    json!({
-                                        "type": "response.output_text.delta",
-                                        "response_id": resp_id,
-                                        "delta": content,
-                                    })
-                                    .to_string(),
-                                );
-                            Some((Ok(ev), (rx, created_sent, done, acc)))
-                        }
-                        Some(StreamEvent::Done {
-                            prompt_tokens,
-                            completion_tokens,
-                            ..
-                        }) => {
-                            done = true;
-                            let ev = Event::default()
-                                .event("response.completed")
-                                .data(
-                                    json!({
-                                        "type": "response.completed",
-                                        "response": {
-                                            "id": resp_id,
-                                            "model": model_name,
-                                            "status": "completed",
-                                            "output_text": acc,
-                                            "usage": {
-                                                "input_tokens": prompt_tokens,
-                                                "output_tokens": completion_tokens,
+                    loop {
+                        match rx.recv().await {
+                            Some(StreamEvent::Delta {
+                                content, reasoning, ..
+                            }) => {
+                                if !reasoning.is_empty() {
+                                    pending.push_back(
+                                        Event::default()
+                                            .event("response.reasoning_text.delta")
+                                            .data(
+                                                json!({
+                                                    "type": "response.reasoning_text.delta",
+                                                    "response_id": resp_id,
+                                                    "delta": reasoning,
+                                                })
+                                                .to_string(),
+                                            ),
+                                    );
+                                }
+                                if !content.is_empty() {
+                                    acc.push_str(&content);
+                                    pending.push_back(
+                                        Event::default()
+                                            .event("response.output_text.delta")
+                                            .data(
+                                                json!({
+                                                    "type": "response.output_text.delta",
+                                                    "response_id": resp_id,
+                                                    "delta": content,
+                                                })
+                                                .to_string(),
+                                            ),
+                                    );
+                                }
+                                if let Some(ev) = pending.pop_front() {
+                                    return Some((Ok(ev), (rx, created_sent, done, acc, pending)));
+                                }
+                            }
+                            Some(StreamEvent::Done {
+                                prompt_tokens,
+                                cached_prompt_tokens,
+                                completion_tokens,
+                                ..
+                            }) => {
+                                done = true;
+                                let ev = Event::default()
+                                    .event("response.completed")
+                                    .data(
+                                        json!({
+                                            "type": "response.completed",
+                                            "response": {
+                                                "id": resp_id,
+                                                "model": model_name,
+                                                "status": "completed",
+                                                "output_text": acc,
+                                                "usage": {
+                                                    "input_tokens": prompt_tokens,
+                                                    "output_tokens": completion_tokens,
+                                                    "input_tokens_details": {
+                                                        "cached_tokens": cached_prompt_tokens,
+                                                    }
+                                                }
                                             }
-                                        }
-                                    })
-                                    .to_string(),
-                                );
-                            Some((Ok(ev), (rx, created_sent, done, acc)))
+                                        })
+                                        .to_string(),
+                                    );
+                                return Some((Ok(ev), (rx, created_sent, done, acc, pending)));
+                            }
+                            Some(StreamEvent::Error { message, .. }) => {
+                                done = true;
+                                let ev = Event::default()
+                                    .event("error")
+                                    .data(json!({"type": "error", "message": message}).to_string());
+                                return Some((Ok(ev), (rx, created_sent, done, acc, pending)));
+                            }
+                            None => return None,
                         }
-                        Some(StreamEvent::Error { message, .. }) => {
-                            done = true;
-                            let ev = Event::default()
-                                .event("error")
-                                .data(json!({"type": "error", "message": message}).to_string());
-                            Some((Ok(ev), (rx, created_sent, done, acc)))
-                        }
-                        None => None,
                     }
                 }
             },
@@ -1249,17 +1398,26 @@ async fn responses_http_handler(
     }
 
     let mut text = String::new();
+    let mut reasoning_acc = String::new();
     let mut pt = 0;
+    let mut cached_pt = 0;
     let mut ct = 0;
     while let Some(ev) = rx.recv().await {
         match ev {
-            StreamEvent::Delta { content, .. } => text.push_str(&content),
+            StreamEvent::Delta {
+                content, reasoning, ..
+            } => {
+                text.push_str(&content);
+                reasoning_acc.push_str(&reasoning);
+            }
             StreamEvent::Done {
                 prompt_tokens,
+                cached_prompt_tokens,
                 completion_tokens,
                 ..
             } => {
                 pt = prompt_tokens;
+                cached_pt = cached_prompt_tokens;
                 ct = completion_tokens;
                 break;
             }
@@ -1273,21 +1431,33 @@ async fn responses_http_handler(
         }
     }
 
+    let mut output_items = Vec::new();
+    if !reasoning_acc.is_empty() {
+        output_items.push(json!({
+            "type": "reasoning",
+            "summary": [{"type": "summary_text", "text": reasoning_acc}],
+        }));
+    }
+    output_items.push(json!({
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": text}],
+    }));
+
     Json(json!({
         "id": resp_id,
         "object": "response",
         "status": "completed",
         "model": model_name,
         "output_text": text,
-        "output": [{
-            "type": "message",
-            "role": "assistant",
-            "content": [{"type": "output_text", "text": text}],
-        }],
+        "output": output_items,
         "usage": {
             "input_tokens": pt,
             "output_tokens": ct,
             "total_tokens": pt + ct,
+            "input_tokens_details": {
+                "cached_tokens": cached_pt,
+            }
         }
     }))
     .into_response()
@@ -1389,12 +1559,20 @@ async fn handle_responses_websocket(mut socket: WebSocket, engine: EngineHandle)
                 continue;
             }
         };
+        let initial_start = detect_output_start(
+            engine.info.frontend_contract.as_ref(),
+            &rendered.text,
+            &rendered.tokens,
+            &engine.tokenizer,
+        );
         let max_out = payload
             .get("max_output_tokens")
             .and_then(Value::as_u64)
             .unwrap_or(128) as usize;
         let infer = InferenceRequest {
             prompt_tokens: rendered.tokens,
+            message_cuts: rendered.message_cuts,
+            initial_start,
             max_output_tokens: max_out.max(1),
             sampling,
             core_parameters,
@@ -1448,27 +1626,50 @@ async fn handle_responses_websocket(mut socket: WebSocket, engine: EngineHandle)
         let mut acc = String::new();
         while let Some(ev) = rx.recv().await {
             match ev {
-                StreamEvent::Delta { content, .. } => {
-                    acc.push_str(&content);
-                    if socket
-                        .send(WsMessage::Text(
-                            json!({
-                                "type": "response.output_text.delta",
-                                "response_id": resp_id,
-                                "delta": content,
-                            })
-                            .to_string()
-                            .into(),
-                        ))
-                        .await
-                        .is_err()
-                    {
-                        engine.cancel(req_id);
-                        return;
+                StreamEvent::Delta {
+                    content, reasoning, ..
+                } => {
+                    if !reasoning.is_empty() {
+                        if socket
+                            .send(WsMessage::Text(
+                                json!({
+                                    "type": "response.reasoning_text.delta",
+                                    "response_id": resp_id,
+                                    "delta": reasoning,
+                                })
+                                .to_string()
+                                .into(),
+                            ))
+                            .await
+                            .is_err()
+                        {
+                            engine.cancel(req_id);
+                            return;
+                        }
+                    }
+                    if !content.is_empty() {
+                        acc.push_str(&content);
+                        if socket
+                            .send(WsMessage::Text(
+                                json!({
+                                    "type": "response.output_text.delta",
+                                    "response_id": resp_id,
+                                    "delta": content,
+                                })
+                                .to_string()
+                                .into(),
+                            ))
+                            .await
+                            .is_err()
+                        {
+                            engine.cancel(req_id);
+                            return;
+                        }
                     }
                 }
                 StreamEvent::Done {
                     prompt_tokens,
+                    cached_prompt_tokens,
                     completion_tokens,
                     ..
                 } => {
@@ -1484,6 +1685,9 @@ async fn handle_responses_websocket(mut socket: WebSocket, engine: EngineHandle)
                                     "usage": {
                                         "input_tokens": prompt_tokens,
                                         "output_tokens": completion_tokens,
+                                        "input_tokens_details": {
+                                            "cached_tokens": cached_prompt_tokens,
+                                        }
                                     }
                                 }
                             })
@@ -1550,24 +1754,35 @@ fn anthropic_to_chat_messages(
         out.push(ChatMessage {
             role: "system".to_string(),
             content: sys.to_string(),
+            reasoning_content: None,
             name: None,
             tool_call_id: None,
             tool_calls: None,
         });
     }
     for m in messages {
+        let mut reasoning_parts = String::new();
         let content = match &m.content {
             Value::String(s) => s.clone(),
-            Value::Array(blocks) => blocks
-                .iter()
-                .filter_map(|b| b.get("text").and_then(Value::as_str))
-                .collect::<Vec<_>>()
-                .join(""),
+            Value::Array(blocks) => {
+                let mut text_buf = String::new();
+                for b in blocks {
+                    if b.get("type").and_then(Value::as_str) == Some("thinking") {
+                        if let Some(t) = b.get("thinking").and_then(Value::as_str) {
+                            reasoning_parts.push_str(t);
+                        }
+                    } else if let Some(t) = b.get("text").and_then(Value::as_str) {
+                        text_buf.push_str(t);
+                    }
+                }
+                text_buf
+            }
             other => other.to_string(),
         };
         out.push(ChatMessage {
             role: m.role.clone(),
             content,
+            reasoning_content: (!reasoning_parts.is_empty()).then_some(reasoning_parts),
             name: None,
             tool_call_id: None,
             tool_calls: None,
@@ -1638,8 +1853,16 @@ async fn messages_handler(
         Ok(m) => m,
         Err(e) => return error_response(e),
     };
+    let initial_start = detect_output_start(
+        engine.info.frontend_contract.as_ref(),
+        &rendered.text,
+        &rendered.tokens,
+        &engine.tokenizer,
+    );
     let infer = InferenceRequest {
         prompt_tokens: rendered.tokens,
+        message_cuts: rendered.message_cuts,
+        initial_start,
         max_output_tokens: req.max_tokens.unwrap_or(256).max(1),
         sampling,
         core_parameters,
@@ -1657,11 +1880,17 @@ async fn messages_handler(
 
     if req.stream {
         let stream = futures_util::stream::unfold(
-            (rx, false, false),
-            move |(mut rx, mut started, mut done)| {
+            (rx, false, false, false, VecDeque::<Event>::new()),
+            move |(mut rx, mut started, mut saw_thinking, mut done, mut pending)| {
                 let msg_id = msg_id.clone();
                 let model_name = model_name.clone();
                 async move {
+                    if let Some(ev) = pending.pop_front() {
+                        return Some((
+                            Ok::<Event, Infallible>(ev),
+                            (rx, started, saw_thinking, done, pending),
+                        ));
+                    }
                     if done {
                         return None;
                     }
@@ -1680,44 +1909,85 @@ async fn messages_handler(
                             })
                             .to_string(),
                         );
-                        return Some((Ok::<Event, Infallible>(ev), (rx, started, done)));
+                        return Some((
+                            Ok::<Event, Infallible>(ev),
+                            (rx, started, saw_thinking, done, pending),
+                        ));
                     }
-                    match rx.recv().await {
-                        Some(StreamEvent::Delta { content, .. }) => {
-                            let ev = Event::default().event("content_block_delta").data(
-                                json!({
-                                    "type": "content_block_delta",
-                                    "index": 0,
-                                    "delta": {"type": "text_delta", "text": content}
-                                })
-                                .to_string(),
-                            );
-                            Some((Ok(ev), (rx, started, done)))
+                    loop {
+                        match rx.recv().await {
+                            Some(StreamEvent::Delta {
+                                content, reasoning, ..
+                            }) => {
+                                if !reasoning.is_empty() {
+                                    saw_thinking = true;
+                                    pending.push_back(
+                                        Event::default().event("content_block_delta").data(
+                                            json!({
+                                                "type": "content_block_delta",
+                                                "index": 0,
+                                                "delta": {"type": "thinking_delta", "thinking": reasoning}
+                                            })
+                                            .to_string(),
+                                        ),
+                                    );
+                                }
+                                if !content.is_empty() {
+                                    let text_idx = usize::from(saw_thinking);
+                                    pending.push_back(
+                                        Event::default().event("content_block_delta").data(
+                                            json!({
+                                                "type": "content_block_delta",
+                                                "index": text_idx,
+                                                "delta": {"type": "text_delta", "text": content}
+                                            })
+                                            .to_string(),
+                                        ),
+                                    );
+                                }
+                                if let Some(ev) = pending.pop_front() {
+                                    return Some((
+                                        Ok(ev),
+                                        (rx, started, saw_thinking, done, pending),
+                                    ));
+                                }
+                            }
+                            Some(StreamEvent::Done {
+                                cached_prompt_tokens,
+                                completion_tokens,
+                                finish_reason,
+                                ..
+                            }) => {
+                                done = true;
+                                let ev = Event::default().event("message_stop").data(
+                                    json!({
+                                        "type": "message_stop",
+                                        "stop_reason": anthropic_stop_reason(finish_reason),
+                                        "usage": {
+                                            "output_tokens": completion_tokens,
+                                            "cache_read_input_tokens": cached_prompt_tokens,
+                                        },
+                                    })
+                                    .to_string(),
+                                );
+                                return Some((
+                                    Ok(ev),
+                                    (rx, started, saw_thinking, done, pending),
+                                ));
+                            }
+                            Some(StreamEvent::Error { message, .. }) => {
+                                done = true;
+                                let ev = Event::default().event("error").data(
+                                    json!({"type": "error", "error": {"message": message}})
+                                        .to_string(),
+                                );
+                                return Some((
+                                    Ok(ev),
+                                    (rx, started, saw_thinking, done, pending),
+                                ));
+                            }
+                            None => return None,
                         }
-                        Some(StreamEvent::Done {
-                            completion_tokens,
-                            finish_reason,
-                            ..
-                        }) => {
-                            done = true;
-                            let ev = Event::default().event("message_stop").data(
-                                json!({
-                                    "type": "message_stop",
-                                    "stop_reason": anthropic_stop_reason(finish_reason),
-                                    "usage": {"output_tokens": completion_tokens},
-                                })
-                                .to_string(),
-                            );
-                            Some((Ok(ev), (rx, started, done)))
-                        }
-                        Some(StreamEvent::Error { message, .. }) => {
-                            done = true;
-                            let ev = Event::default().event("error").data(
-                                json!({"type": "error", "error": {"message": message}}).to_string(),
-                            );
-                            Some((Ok(ev), (rx, started, done)))
-                        }
-                        None => None,
                     }
                 }
             },
@@ -1728,19 +1998,30 @@ async fn messages_handler(
     }
 
     let mut content = String::new();
+    let mut thinking = String::new();
     let mut pt = 0;
+    let mut cached_pt = 0;
     let mut ct = 0;
     let mut fr = FinishReason::Stop;
     while let Some(ev) = rx.recv().await {
         match ev {
-            StreamEvent::Delta { content: c, .. } => content.push_str(&c),
+            StreamEvent::Delta {
+                content: c,
+                reasoning: r,
+                ..
+            } => {
+                content.push_str(&c);
+                thinking.push_str(&r);
+            }
             StreamEvent::Done {
                 finish_reason,
                 prompt_tokens,
+                cached_prompt_tokens,
                 completion_tokens,
             } => {
                 fr = finish_reason;
                 pt = prompt_tokens;
+                cached_pt = cached_prompt_tokens;
                 ct = completion_tokens;
                 break;
             }
@@ -1754,16 +2035,23 @@ async fn messages_handler(
         }
     }
 
+    let mut content_blocks = Vec::new();
+    if !thinking.is_empty() {
+        content_blocks.push(json!({"type": "thinking", "thinking": thinking}));
+    }
+    content_blocks.push(json!({"type": "text", "text": content}));
+
     Json(json!({
         "id": msg_id,
         "type": "message",
         "role": "assistant",
         "model": model_name,
-        "content": [{"type": "text", "text": content}],
+        "content": content_blocks,
         "stop_reason": anthropic_stop_reason(fr),
         "usage": {
             "input_tokens": pt,
             "output_tokens": ct,
+            "cache_read_input_tokens": cached_pt,
         }
     }))
     .into_response()

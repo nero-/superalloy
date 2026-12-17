@@ -198,7 +198,9 @@ pub struct RunnableRequestView {
     pub needs_resume: bool,
     pub needs_terminal_snapshot: bool,
     pub terminal_since_ns: u64,
+    pub consumed_tokens: usize,
     pub remaining_prompt_tokens: usize,
+    pub next_checkpoint_target: Option<usize>,
     pub remaining_output_budget: usize,
     pub constrained: bool,
     pub has_host_stops: bool,
@@ -294,6 +296,34 @@ pub fn select_plan(
         && decoders
             .iter()
             .any(|r| !r.constrained && !r.has_host_stops && r.remaining_output_budget > 1);
+
+    let best_fit_prefill_cap = |kind: ProgramKind, tokens_needed: usize| -> Option<usize> {
+        let mut max_cap = 0usize;
+        let mut min_ge: Option<usize> = None;
+        for c in catalog {
+            if c.kind != kind {
+                continue;
+            }
+            let cap = (c.contract.token_capacity as usize).max(1);
+            max_cap = max_cap.max(cap);
+            if cap >= tokens_needed {
+                min_ge = Some(min_ge.map_or(cap, |cur| cur.min(cap)));
+            }
+        }
+        if max_cap == 0 {
+            None
+        } else if tokens_needed <= max_cap {
+            min_ge
+        } else {
+            Some(max_cap)
+        }
+    };
+    let max_terminal_prefill_cap: usize = catalog
+        .iter()
+        .filter(|c| c.kind == ProgramKind::TerminalPrefill)
+        .map(|c| (c.contract.token_capacity as usize).max(1))
+        .max()
+        .unwrap_or(0);
 
     let mut candidates: Vec<Candidate> = Vec::new();
 
@@ -492,14 +522,54 @@ pub fn select_plan(
                 let cap = (prog.contract.token_capacity as usize).max(1);
                 let is_terminal_prog = prog.kind == ProgramKind::TerminalPrefill;
 
-                // Evaluate best prefiller for this capacity.
+                // Evaluate best prefiller for this capacity with checkpoint-target pausing and
+                // best-fit multi-bucket selection (smallest bucket >= tokens_needed when
+                // tokens_needed <= max_bucket_cap, largest bucket otherwise).
                 let mut best_req: Option<(&RunnableRequestView, usize, f64)> = None;
                 for &r in &prefillers {
-                    let take = r.remaining_prompt_tokens.min(cap);
-                    let completes_prompt = take == r.remaining_prompt_tokens;
-                    // Encoder-only Prefill is used for non-terminal chunks (or when no TerminalPrefill exists);
-                    // TerminalPrefill is eligible only when this chunk finishes the prompt.
-                    if is_terminal_prog && !completes_prompt {
+                    let pending_target = r
+                        .next_checkpoint_target
+                        .filter(|&target| target > r.consumed_tokens);
+
+                    let take = if is_terminal_prog {
+                        // Never pick TerminalPrefill while an earlier page-aligned checkpoint
+                        // target must be paused & snapshotted first.
+                        if pending_target.is_some() {
+                            continue;
+                        }
+                        let tokens_needed = r.remaining_prompt_tokens;
+                        if cap < tokens_needed {
+                            continue;
+                        }
+                        if best_fit_prefill_cap(ProgramKind::TerminalPrefill, tokens_needed)
+                            != Some(cap)
+                        {
+                            continue;
+                        }
+                        tokens_needed
+                    } else {
+                        let tokens_needed = if let Some(target) = pending_target {
+                            target.saturating_sub(r.consumed_tokens).min(r.remaining_prompt_tokens)
+                        } else if max_terminal_prefill_cap > 0 {
+                            if r.remaining_prompt_tokens <= max_terminal_prefill_cap {
+                                // Let TerminalPrefill handle the final chunk directly so
+                                // `state.prefill_last_normed` & first sampled token are produced.
+                                continue;
+                            }
+                            r.remaining_prompt_tokens.saturating_sub(1)
+                        } else {
+                            r.remaining_prompt_tokens
+                        };
+                        if tokens_needed == 0 {
+                            continue;
+                        }
+                        if best_fit_prefill_cap(prog.kind, tokens_needed) != Some(cap) {
+                            continue;
+                        }
+                        tokens_needed.min(cap)
+                    };
+
+                    if take == 0 {
                         continue;
                     }
                     let mut val =
@@ -516,6 +586,9 @@ pub fn select_plan(
                 }
                 if let Some((r, take, val)) = best_req {
                     let rate = useful_value_rate(val, 0.0, est_ms, total_active_age_coeff);
+                    // Heavy prefill chunks stay at inflight == 1 (matching `ProgramExecutor::max_inflight`)
+                    // so multi-second 2048-token prefill chunks never overlap in macOS's GPU watchdog.
+                    let req_empty = true;
                     let lane = PlannedLane {
                         request_id: r.request_id,
                         slot: r.slot,
@@ -535,7 +608,7 @@ pub fn select_plan(
                         val,
                         rate,
                         last_activity_ns,
-                        true,
+                        req_empty,
                         r.constrained,
                         r.has_host_stops,
                         r.has_host_pending_tokens,
@@ -652,11 +725,10 @@ pub fn select_plan(
                             output_token_price: r.service.output_token_price(
                                 policy.output_token_value,
                                 policy.token_fairness,
-                            ),
-                            delivery_and_age_value: r
-                                .service
-                                .delivery_price(policy.delivery_fairness)
-                                + policy.decode_age_price * sigma_decode * (age_ms + est_ms),
+                            ) + r.service.delivery_price(policy.delivery_fairness),
+                            delivery_and_age_value: policy.decode_age_price
+                                * sigma_decode
+                                * (age_ms + est_ms),
                             profile: r.acceptance.clone(),
                         }
                     })
@@ -768,8 +840,14 @@ pub fn select_plan(
                 let best_prefill = prefillers
                     .iter()
                     .map(|&r| {
-                        let take = r.remaining_prompt_tokens.min(pcap);
-                        let terminal = take == r.remaining_prompt_tokens;
+                        let pending_target = r
+                            .next_checkpoint_target
+                            .filter(|&target| target > r.consumed_tokens);
+                        let cap_limit = pending_target
+                            .map(|t| t.saturating_sub(r.consumed_tokens))
+                            .unwrap_or(r.remaining_prompt_tokens);
+                        let take = r.remaining_prompt_tokens.min(pcap).min(cap_limit);
+                        let terminal = pending_target.is_none() && take == r.remaining_prompt_tokens;
                         let mut val =
                             (take as f64) * r.service.prefill_token_price(policy.token_fairness);
                         if terminal && r.remaining_output_budget > 0 {
@@ -984,9 +1062,9 @@ pub fn select_plan(
                 let age_ms =
                     (now_ns.saturating_sub(r.service.last_published_ns) as f64) / 1_000_000.0;
                 optimistic_val += opt_toks
-                    * r.service
+                    * (r.service
                         .output_token_price(policy.output_token_value, policy.token_fairness)
-                    + r.service.delivery_price(policy.delivery_fairness)
+                        + r.service.delivery_price(policy.delivery_fairness))
                     + policy.decode_age_price * sigma_decode * (age_ms + est_ms);
             }
 
@@ -1171,7 +1249,9 @@ mod tests {
             needs_resume: false,
             needs_terminal_snapshot: false,
             terminal_since_ns: 0,
+            consumed_tokens: 0,
             remaining_prompt_tokens: 0,
+            next_checkpoint_target: None,
             remaining_output_budget: 64,
             constrained: false,
             has_host_stops: false,
@@ -1232,15 +1312,29 @@ mod tests {
         assert_eq!(plan_cap.kind, ProgramKind::Speculative);
         assert_eq!(plan_cap.lanes[0].phase, PlannedPhase::Decode { width: 3 });
 
-        // 4. Poor acceptance profile (~0.0): adaptive mode falls back to decode_b1,
-        //    while `--no-mtp-adaptive-verification` keeps compiled speculative program active!
+        // 4. Poor acceptance profile (~0.0) on an active request: adaptive mode falls back to
+        //    decode_b1, while `--no-mtp-adaptive-verification` keeps the speculative program active!
+        //    Meanwhile, a fresh request initialized from a poisoned population prior still probes
+        //    speculation first via the optimistic probe floor (`0.75^(d+1)`).
         let mut pop_bad = PopulationPrior::new();
-        for _ in 0..128 {
-            for d in 0..7 {
-                pop_bad.observe(d, 0.0);
-            }
+        let mut req_profile_bad = AcceptanceProfile::from_population(&pop_bad);
+        for _ in 0..16 {
+            req_profile_bad.observe_binary(7, 0, false, &mut pop_bad);
         }
-        let req_bad = vec![make_decoder(AcceptanceProfile::from_population(&pop_bad))];
+        let fresh_from_bad_pop = vec![make_decoder(AcceptanceProfile::from_population(&pop_bad))];
+        let plan_fresh_probe = select_plan(
+            &catalog,
+            &fresh_from_bad_pop,
+            &costs,
+            &ledgers,
+            &PolicyConfig::balanced(),
+            2_000,
+            0,
+        )
+        .unwrap();
+        assert_eq!(plan_fresh_probe.kind, ProgramKind::Speculative);
+
+        let req_bad = vec![make_decoder(req_profile_bad)];
         let plan_adaptive_fallback = select_plan(
             &catalog,
             &req_bad,
@@ -1267,5 +1361,152 @@ mod tests {
         .unwrap();
         assert_eq!(plan_forced.kind, ProgramKind::Speculative);
         assert_eq!(plan_forced.lanes[0].phase, PlannedPhase::Decode { width: 8 });
+    }
+
+    fn make_prefill_prog(idx: usize, name: &str, kind: ProgramKind, cap: u64) -> CatalogProgram {
+        let contract = GraphContract {
+            name: name.to_string(),
+            kind: kind as i32,
+            batch_capacity: 1,
+            token_capacity: cap,
+            prefill_capacity: cap,
+            draft_tokens: None,
+            verify_tokens: None,
+            packed_token_capacity: cap,
+            state_rows_per_request: 1,
+            inputs: vec![],
+            state: vec![],
+            draft_cursor: None,
+            embedding_tables: vec![],
+            tuned_bindings: vec![],
+            arg_bindings: vec![],
+        };
+        let cost_key = GraphCostKey::from_contract(&contract);
+        CatalogProgram {
+            program_index: idx,
+            name: name.to_string(),
+            kind,
+            contract,
+            cost_key,
+        }
+    }
+
+    #[test]
+    fn best_fit_multi_bucket_prefill_and_checkpoint_target_pausing() {
+        let catalog = vec![
+            make_prefill_prog(0, "prefill_32", ProgramKind::Prefill, 32),
+            make_prefill_prog(1, "prefill_128", ProgramKind::Prefill, 128),
+            make_prefill_prog(2, "prefill_512", ProgramKind::Prefill, 512),
+            make_prefill_prog(3, "prefill_2048", ProgramKind::Prefill, 2048),
+            make_prefill_prog(4, "terminal_32", ProgramKind::TerminalPrefill, 32),
+            make_prefill_prog(5, "terminal_128", ProgramKind::TerminalPrefill, 128),
+            make_prefill_prog(6, "terminal_512", ProgramKind::TerminalPrefill, 512),
+            make_prefill_prog(7, "terminal_2048", ProgramKind::TerminalPrefill, 2048),
+        ];
+        let mut costs = CostCatalog::new(DEFAULT_ESTIMATE_TTL_NS);
+        for (i, p) in catalog.iter().enumerate() {
+            costs.register(p.cost_key);
+            costs.observe(p.cost_key, ((i + 1) as u64) * 1_000_000, 0, 1_000);
+        }
+        let ledgers = RefreshLedgers::new();
+        let pop = PopulationPrior::new();
+        let make_prefiller = |consumed: usize, remaining: usize, target: Option<usize>| {
+            vec![RunnableRequestView {
+                index: 0,
+                request_id: 1,
+                slot: 1,
+                generation: 1,
+                needs_init: false,
+                needs_restore: false,
+                needs_resume: false,
+                needs_terminal_snapshot: false,
+                terminal_since_ns: 0,
+                consumed_tokens: consumed,
+                remaining_prompt_tokens: remaining,
+                next_checkpoint_target: target,
+                remaining_output_budget: 64,
+                constrained: false,
+                has_host_stops: false,
+                has_host_pending_tokens: false,
+                service: RequestServiceState::new(0),
+                acceptance: AcceptanceProfile::from_population(&pop),
+            }]
+        };
+
+        // 1. TerminalPrefill best-fit buckets (no pending checkpoint target):
+        //    20 -> terminal_32, 100 -> terminal_128, 400 -> terminal_512, 1500 -> terminal_2048.
+        for (rem, expected_name) in [
+            (20, "terminal_32"),
+            (32, "terminal_32"),
+            (33, "terminal_128"),
+            (100, "terminal_128"),
+            (400, "terminal_512"),
+            (1500, "terminal_2048"),
+        ] {
+            let plan = select_plan(
+                &catalog,
+                &make_prefiller(0, rem, None),
+                &costs,
+                &ledgers,
+                &PolicyConfig::balanced(),
+                2_000,
+                0,
+            )
+            .unwrap();
+            assert_eq!(plan.kind, ProgramKind::TerminalPrefill);
+            assert_eq!(plan.program_name, expected_name, "rem={rem}");
+            assert_eq!(
+                plan.lanes[0].phase,
+                PlannedPhase::Prefill {
+                    tokens: rem,
+                    terminal: true
+                }
+            );
+        }
+
+        // 2. Prompt larger than max bucket (3000 > 2048) -> picks largest Prefill bucket (2048).
+        let plan_big = select_plan(
+            &catalog,
+            &make_prefiller(0, 3000, Some(2944)),
+            &costs,
+            &ledgers,
+            &PolicyConfig::balanced(),
+            2_000,
+            0,
+        )
+        .unwrap();
+        assert_eq!(plan_big.kind, ProgramKind::Prefill);
+        assert_eq!(plan_big.program_name, "prefill_2048");
+        assert_eq!(
+            plan_big.lanes[0].phase,
+            PlannedPhase::Prefill {
+                tokens: 2048,
+                terminal: false
+            }
+        );
+
+        // 3. Checkpoint target pause: 80 tokens remaining, target at 64 (consumed=0) ->
+        //    MUST pick Prefill (prefill_128 with take=64), NOT TerminalPrefill!
+        let plan_pause = select_plan(
+            &catalog,
+            &make_prefiller(0, 80, Some(64)),
+            &costs,
+            &ledgers,
+            &PolicyConfig::balanced(),
+            2_000,
+            0,
+        )
+        .unwrap();
+        assert_eq!(plan_pause.kind, ProgramKind::Prefill);
+        assert_eq!(plan_pause.program_name, "prefill_128");
+        assert_eq!(
+            plan_pause.lanes[0].phase,
+            PlannedPhase::Prefill {
+                tokens: 64,
+                terminal: false
+            }
+        );
+        // All Prefill chunks stay at inflight == 1 (macOS GPU watchdog safety).
+        assert!(plan_pause.requires_empty_window);
     }
 }

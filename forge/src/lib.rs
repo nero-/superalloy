@@ -21,10 +21,10 @@ pub use executor::{
     PipeliningContext, PoisonState, ProgramExecutor, COMPLETION_FRAMES, COMPLETION_HEADER_WORDS,
 };
 pub use frontend::{
-    apply_exif_orientation, decode_image_bytes, pack_image_data_uris, parse_image_data_uri,
-    parse_jpeg_exif_orientation, ChatMessage, ChatTemplate, CompiledGrammar, MessageCut,
-    NativeTokenizer, PackedVisionInput, ParsedToolCall, ParserDelta, RenderedPrompt, RgbImage,
-    StopConfig, StreamingOutputParser,
+    apply_exif_orientation, decode_image_bytes, detect_output_start, is_tml_contract,
+    pack_image_data_uris, parse_image_data_uri, parse_jpeg_exif_orientation, ChatMessage,
+    ChatTemplate, CompiledGrammar, MessageCut, NativeTokenizer, OutputStart, PackedVisionInput,
+    ParsedToolCall, ParserDelta, RenderedPrompt, RgbImage, StopConfig, StreamingOutputParser,
 };
 pub use limits::{
     parse_drain_on_shutdown, parse_duration, parse_pool_address, parse_pool_address_kind,
@@ -52,7 +52,7 @@ pub use runtime::{
 pub use scheduler::cost::{CostCatalog, EstimateFreshness, GraphCostKey, DEFAULT_ESTIMATE_TTL_NS};
 pub use scheduler::policy::{PolicyConfig, PolicyPreset, ScheduledPlan, SelectionReason};
 pub use scheduler::{
-    ActiveRequestStageView, FinishReason, GeneratedBurst, RequestHandle, SchedulerRequest,
-    UsefulWorkScheduler,
+    ActiveRequestStageView, FinishReason, GeneratedBurst, PendingUmaSnapshot, RequestHandle,
+    SchedulerRequest, UsefulWorkScheduler,
 };
 pub use server::{build_router, serve};

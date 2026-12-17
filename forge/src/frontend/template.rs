@@ -1,8 +1,10 @@
 //! Digest-verified `minijinja` chat-template renderer with exact message/prompt endpoint
 //! token-cut mapping (never splitting mid-BPE or mid-UTF-8).
 
+use std::collections::BTreeMap;
+
 use minijinja::value::{from_args, Kwargs, ValueKind};
-use minijinja::{context, Environment, Error, ErrorKind, State, Value};
+use minijinja::{Environment, Error, ErrorKind, State, Value};
 use serde::{Deserialize, Serialize};
 use superalloy_ingot::AuthorizedCore;
 use superalloy_temper::RetentionRole;
@@ -348,6 +350,8 @@ fn build_jinja_env() -> Environment<'static> {
 pub struct ChatMessage {
     pub role: String,
     pub content: String,
+    #[serde(default, alias = "reasoning", skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -410,17 +414,37 @@ impl ChatTemplate {
         tools: Option<&serde_json::Value>,
         add_generation_prompt: bool,
     ) -> Result<String, ForgeError> {
+        self.render_with_kwargs(messages, tools, add_generation_prompt, None)
+    }
+
+    pub fn render_with_kwargs(
+        &self,
+        messages: &[ChatMessage],
+        tools: Option<&serde_json::Value>,
+        add_generation_prompt: bool,
+        extra_kwargs: Option<&BTreeMap<String, serde_json::Value>>,
+    ) -> Result<String, ForgeError> {
         let mut env = build_jinja_env();
         env.add_template("chat", &self.source).map_err(|e| {
             ForgeError::Frontend(format!("chat template compile error: {e}"))
         })?;
         let tmpl = env.get_template("chat").unwrap();
+        let mut ctx_map: BTreeMap<String, Value> = BTreeMap::new();
+        if let Some(kwargs) = extra_kwargs {
+            for (k, v) in kwargs {
+                ctx_map.insert(k.clone(), Value::from_serialize(v));
+            }
+        }
+        ctx_map.insert("messages".to_string(), Value::from_serialize(messages));
+        if tools.is_some() || !ctx_map.contains_key("tools") {
+            ctx_map.insert("tools".to_string(), Value::from_serialize(tools));
+        }
+        ctx_map.insert(
+            "add_generation_prompt".to_string(),
+            Value::from(add_generation_prompt),
+        );
         let rendered = tmpl
-            .render(context!(
-                messages => messages,
-                tools => tools,
-                add_generation_prompt => add_generation_prompt,
-            ))
+            .render(Value::from_iter(ctx_map))
             .map_err(|e| ForgeError::Frontend(format!("chat template render error: {e}")))?;
         Ok(rendered)
     }
@@ -434,14 +458,29 @@ impl ChatTemplate {
         add_generation_prompt: bool,
         tokenizer: &NativeTokenizer,
     ) -> Result<RenderedPrompt, ForgeError> {
-        let full_text = self.render(messages, tools, add_generation_prompt)?;
+        self.render_with_cuts_and_kwargs(messages, tools, add_generation_prompt, None, tokenizer)
+    }
+
+    /// Render messages with extra template keyword arguments (`enable_thinking`, `reasoning_effort`,
+    /// `preserve_thinking`, `chat_template_kwargs`, etc.) and compute exact token cuts.
+    pub fn render_with_cuts_and_kwargs(
+        &self,
+        messages: &[ChatMessage],
+        tools: Option<&serde_json::Value>,
+        add_generation_prompt: bool,
+        extra_kwargs: Option<&BTreeMap<String, serde_json::Value>>,
+        tokenizer: &NativeTokenizer,
+    ) -> Result<RenderedPrompt, ForgeError> {
+        let full_text =
+            self.render_with_kwargs(messages, tools, add_generation_prompt, extra_kwargs)?;
         let full_tokens = tokenizer.encode(&full_text);
 
         let mut cuts: Vec<MessageCut> = Vec::new();
         let mut last_cut = 0usize;
 
         for prefix_len in 1..=messages.len() {
-            let prefix_text = self.render(&messages[..prefix_len], tools, false)?;
+            let prefix_text =
+                self.render_with_kwargs(&messages[..prefix_len], tools, false, extra_kwargs)?;
             if full_text.starts_with(&prefix_text) {
                 let prefix_toks = tokenizer.encode(&prefix_text);
                 // Confirm exact token-prefix alignment (no BPE merge across boundary).
@@ -513,6 +552,7 @@ mod tests {
             ChatMessage {
                 role: "user".into(),
                 content: "  Explain 2+2  ".into(),
+                reasoning_content: None,
                 name: None,
                 tool_call_id: None,
                 tool_calls: None,
@@ -520,6 +560,7 @@ mod tests {
             ChatMessage {
                 role: "assistant".into(),
                 content: "<think>\n2+2 is 4\n</think>\n\nIt equals 4.".into(),
+                reasoning_content: None,
                 name: None,
                 tool_call_id: None,
                 tool_calls: None,
@@ -527,6 +568,7 @@ mod tests {
             ChatMessage {
                 role: "user".into(),
                 content: "And 3+3?".into(),
+                reasoning_content: None,
                 name: None,
                 tool_call_id: None,
                 tool_calls: None,
@@ -555,6 +597,7 @@ TOOLS={{ tools | tojson(sort_keys=true, separators=(",", ":")) }}
             ChatMessage {
                 role: "user".into(),
                 content: "weather?".into(),
+                reasoning_content: None,
                 name: None,
                 tool_call_id: None,
                 tool_calls: None,
@@ -562,6 +605,7 @@ TOOLS={{ tools | tojson(sort_keys=true, separators=(",", ":")) }}
             ChatMessage {
                 role: "assistant".into(),
                 content: String::new(),
+                reasoning_content: None,
                 name: None,
                 tool_call_id: None,
                 tool_calls: Some(serde_json::json!([{
@@ -574,5 +618,55 @@ TOOLS={{ tools | tojson(sort_keys=true, separators=(",", ":")) }}
         let out = tmpl.render(&msgs, Some(&tools), true).expect("render with tools");
         assert!(out.contains(r#"TOOLS=[{"function":{"name":"get_weather","parameters":{"type":"object"}},"type":"function"}]"#));
         assert!(out.contains(r#"assistant:[city="Paris";unit="c";]"#));
+    }
+
+    #[test]
+    fn template_forwards_reasoning_content_and_thinking_kwargs() {
+        let tmpl_src = r#"{%- for m in messages -%}
+<|im_start|>{{ m.role }}
+{%- if m.role == "assistant" and m.reasoning_content -%}
+<think>{{ m.reasoning_content }}</think>{%- endif -%}
+{{ m.content }}<|im_end|>
+{%- endfor -%}
+{%- if add_generation_prompt -%}
+<|im_start|>assistant
+{% if enable_thinking is defined and not enable_thinking %}<think></think>{% else %}<think>{% endif -%}
+{%- if reasoning_effort is defined %}[effort={{ reasoning_effort }}]{% endif -%}
+{%- endif -%}"#;
+        let tmpl = ChatTemplate::new(tmpl_src.to_string()).expect("compile template");
+        let msgs = vec![
+            ChatMessage {
+                role: "user".into(),
+                content: "Hi".into(),
+                reasoning_content: None,
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+            },
+            ChatMessage {
+                role: "assistant".into(),
+                content: "Hello!".into(),
+                reasoning_content: Some("greet user".into()),
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+            },
+            ChatMessage {
+                role: "user".into(),
+                content: "Next?".into(),
+                reasoning_content: None,
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+            },
+        ];
+        let mut kwargs = BTreeMap::new();
+        kwargs.insert("enable_thinking".to_string(), serde_json::json!(true));
+        kwargs.insert("reasoning_effort".to_string(), serde_json::json!("high"));
+        let out = tmpl
+            .render_with_kwargs(&msgs, None, true, Some(&kwargs))
+            .expect("render with kwargs");
+        assert!(out.contains("<think>greet user</think>Hello!"));
+        assert!(out.ends_with("<|im_start|>assistant\n<think>[effort=high]"));
     }
 }

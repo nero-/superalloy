@@ -292,7 +292,17 @@ impl ServingSession {
                 row_plane_name: cache_geo.row_plane_name.clone(),
                 row_bytes: cache_geo.row_bytes,
             };
-            let offload_id = OffloadIdentity::derive(&serving.model_id, StateMode::Ordinary);
+            let has_spec = cfg.mtp_draft_tokens != Some(0)
+                && serving.graphs.iter().any(|g| {
+                    superalloy_ingot::proto::ProgramKind::try_from(g.kind)
+                        == Ok(superalloy_ingot::proto::ProgramKind::Speculative)
+                });
+            let state_mode = if has_spec {
+                StateMode::LearnedSpeculation
+            } else {
+                StateMode::Ordinary
+            };
+            let offload_id = OffloadIdentity::derive(&serving.model_id, state_mode);
             HostStoreBuilder::build(
                 StoreConfig {
                     memory_bytes: cfg.prefix_cache_memory_bytes,

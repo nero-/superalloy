@@ -222,6 +222,24 @@ impl NativeTokenizer {
         &self.eos_token_ids
     }
 
+    /// Return the unique token ID if `marker` encodes to a single token that decodes back
+    /// identically to `marker` (used to gate single-token reasoning and TML control delimiters).
+    pub fn single_token_id(&self, marker: &str) -> Option<u32> {
+        if marker.is_empty() {
+            return None;
+        }
+        let ids = self.encode(marker);
+        if ids.len() == 1 && self.decode_token_bytes(ids[0]) == marker.as_bytes() {
+            return Some(ids[0]);
+        }
+        if let Some(&id) = self.token_to_id.get(marker) {
+            if self.decode_token_bytes(id) == marker.as_bytes() {
+                return Some(id);
+            }
+        }
+        None
+    }
+
     /// Byte representation of `token_id`, empty if out of range.
     #[inline]
     pub fn decode_token_bytes(&self, token_id: u32) -> &[u8] {

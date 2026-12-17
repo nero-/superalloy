@@ -66,6 +66,30 @@ impl Program {
         self.ops.is_empty()
     }
 
+    /// Append all ops and bindings from `base` into `self` with zero per-op allocations,
+    /// overriding `barrier_before` on the first appended op so preceding staged copies flush
+    /// before `base` executes.
+    pub fn append_program_with_first_barrier(
+        &mut self,
+        base: &Program,
+        first_barrier: BarrierMode,
+    ) {
+        if base.ops.is_empty() {
+            return;
+        }
+        let base_binding_offset = self.bindings.len() as u32;
+        self.bindings.extend_from_slice(&base.bindings);
+        self.ops.reserve(base.ops.len());
+        for (i, op) in base.ops.iter().enumerate() {
+            let mut shifted = *op;
+            shifted.arg_offset = shifted.arg_offset.wrapping_add(base_binding_offset);
+            if i == 0 {
+                shifted.barrier_before = first_barrier as u16;
+            }
+            self.ops.push(shifted);
+        }
+    }
+
     /// Append a compute dispatch op with explicit bindings.
     pub fn push_dispatch(
         &mut self,

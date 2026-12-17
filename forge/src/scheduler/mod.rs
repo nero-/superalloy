@@ -26,6 +26,7 @@ use superalloy_temper::{
 
 use crate::error::ForgeError;
 use crate::executor::{CompletionRecord, CompletionStatus, FrameTiming};
+use crate::frontend::MessageCut;
 use crate::scheduler::cost::{CostCatalog, GraphCostKey};
 use crate::scheduler::policy::{
     select_plan, CatalogProgram, PlannedPhase, PolicyConfig, RunnableRequestView, ScheduledPlan,
@@ -48,6 +49,7 @@ pub struct RequestHandle {
 pub struct SchedulerRequest {
     pub id: u64,
     pub prompt_tokens: Vec<u32>,
+    pub message_cuts: Vec<MessageCut>,
     pub max_output_tokens: usize,
     pub seed: u64,
     pub sampling: Option<ResolvedSamplingRequest>,
@@ -55,6 +57,19 @@ pub struct SchedulerRequest {
     pub constrained: bool,
     pub has_host_stops: bool,
     pub arrival_ns: u64,
+}
+
+/// Pending UMA state-row snapshot queued when a non-terminal `Prefill` reaches a page-aligned
+/// checkpoint target. Executed on the P-core worker immediately after frame completion before
+/// any subsequent step mutates `src_slot`.
+#[derive(Debug, Clone)]
+pub struct PendingUmaSnapshot {
+    pub dst_snapshot: SnapshotId,
+    pub src_slot: usize,
+    pub checkpoint_id: CheckpointId,
+    pub tokens: Vec<u32>,
+    pub core_parameters: Vec<(String, f32)>,
+    pub full_pages: Vec<PageId>,
 }
 
 /// Read-only snapshot of an active resident request used by host-to-GPU input staging.
@@ -82,6 +97,7 @@ pub struct GeneratedBurst {
     pub finished: bool,
     pub finish_reason: Option<FinishReason>,
     pub prompt_tokens_consumed: usize,
+    pub cached_prompt_tokens: usize,
     pub total_generated: usize,
 }
 
@@ -97,16 +113,21 @@ pub enum FinishReason {
 struct ResidentRequest {
     handle: RequestHandle,
     prompt_tokens: Vec<u32>,
+    #[allow(dead_code)]
+    message_cuts: Vec<MessageCut>,
     generated_tokens: Vec<u32>,
     max_output_tokens: usize,
     seed: u64,
     sampling: Option<ResolvedSamplingRequest>,
     core_parameters: Vec<(String, f32)>,
     consumed_tokens: usize,
+    cached_prompt_tokens: usize,
+    checkpoint_targets: Vec<(usize, RetentionRole)>,
     constrained: bool,
     has_host_stops: bool,
     needs_init: bool,
     needs_restore: bool,
+    needs_uma_restore: Option<SnapshotId>,
     needs_resume: bool,
     needs_terminal_snapshot: bool,
     preempting: bool,
@@ -183,6 +204,10 @@ pub struct UsefulWorkScheduler {
     last_completed_fence: u64,
     /// Active restore payloads waiting for `NativeModel` memory writes (ticket_id -> payload).
     ready_restores: Vec<(TicketId, CheckpointPayload, Vec<PageId>, SnapshotId)>,
+    /// Pending UMA state-row snapshots to execute right after `complete()` before next step.
+    pending_uma_snapshots: Vec<PendingUmaSnapshot>,
+    /// Whether prefix caching (lookup, page-aligned checkpoint pauses, UMA snapshot/restore) is enabled.
+    prefix_cache_enabled: bool,
     prefix_hits_total: u64,
     prefix_misses_total: u64,
     prefix_cache_reused_tokens_total: u64,
@@ -289,6 +314,8 @@ impl UsefulWorkScheduler {
             inflight: VecDeque::new(),
             last_completed_fence: 0,
             ready_restores: Vec::new(),
+            pending_uma_snapshots: Vec::new(),
+            prefix_cache_enabled: total_snapshot_rows > 0,
             prefix_hits_total: 0,
             prefix_misses_total: 0,
             prefix_cache_reused_tokens_total: 0,
@@ -306,6 +333,56 @@ impl UsefulWorkScheduler {
 
     pub fn offload_identity(&self) -> OffloadIdentity {
         self.offload_identity
+    }
+
+    /// Enable or disable prefix caching (disabled automatically for models with un-paged local KV).
+    pub fn with_prefix_cache_enabled(mut self, enabled: bool) -> Self {
+        self.prefix_cache_enabled = enabled && self.prefix_tree.snapshots.total_count() > 0;
+        self
+    }
+
+    pub fn prefix_cache_enabled(&self) -> bool {
+        self.prefix_cache_enabled
+    }
+
+    /// True when one or more resident requests require a UMA state-row restore before execution.
+    pub fn has_pending_uma_restores(&self) -> bool {
+        self.resident
+            .values()
+            .any(|r| !r.cancelled && r.needs_uma_restore.is_some())
+    }
+
+    /// Drain all pending `(slot, snapshot_id)` UMA restore copies, marking each resident ready.
+    pub fn take_pending_uma_restores(&mut self) -> Vec<(usize, SnapshotId)> {
+        let mut out = Vec::new();
+        for (&slot, r) in &mut self.resident {
+            if !r.cancelled {
+                if let Some(snap) = r.needs_uma_restore.take() {
+                    out.push((slot, snap));
+                }
+            }
+        }
+        out
+    }
+
+    /// Drain all pending UMA snapshot copies queued by [`Self::complete`].
+    pub fn drain_pending_uma_snapshots(&mut self) -> Vec<PendingUmaSnapshot> {
+        std::mem::take(&mut self.pending_uma_snapshots)
+    }
+
+    /// Evict unpinned GDSF-clock checkpoints until at least one `SnapshotId` row is free.
+    pub fn ensure_free_snapshot(&mut self, fence: u64) -> bool {
+        let fence = Fence(fence);
+        self.prefix_tree.advance_completed(fence);
+        while self.prefix_tree.snapshots.free_count() == 0 {
+            match self.prefix_tree.evict_one(fence) {
+                Ok(Some(_)) => {
+                    self.prefix_tree.advance_completed(fence);
+                }
+                _ => break,
+            }
+        }
+        self.prefix_tree.snapshots.free_count() > 0
     }
 
     /// Attach declared [`CoreParameterSpec`] metadata from `ServingContract` so prefix hashing
@@ -577,9 +654,19 @@ impl UsefulWorkScheduler {
                 &self.waiting[idx].req.prompt_tokens,
                 &self.waiting[idx].req.core_parameters,
             );
+            let max_lookup = if self.has_program_kind(ProgramKind::Resume) {
+                prompt_len
+            } else {
+                prompt_len.saturating_sub(1)
+            };
 
-            // 1. Check UMA GPU prefix checkpoint tree first.
-            let gpu_match = self.prefix_tree.lookup(&history);
+            // 1. Check UMA GPU prefix checkpoint tree first (capped to `prompt_len - 1` when no
+            //    `Resume` program exists so `TerminalPrefill` always populates hidden state).
+            let gpu_match = if self.prefix_cache_enabled && max_lookup > 0 {
+                self.prefix_tree.lookup_up_to(&history, max_lookup)
+            } else {
+                None
+            };
             let resident_consumed = gpu_match
                 .as_ref()
                 .map(|m| m.key.consumed_tokens)
@@ -587,27 +674,36 @@ impl UsefulWorkScheduler {
 
             // 2. If `temper` NVMe store has a deeper prefix that passes WaitBudgetPolicy,
             //    attach/create a coalesced RestoreTicket instead of recomputing!
-            if let Some(store) = self.host_store.as_mut() {
-                if let Some(hit) = store.lookup(&history, resident_consumed) {
-                    let replaced = hit.consumed_tokens.saturating_sub(resident_consumed);
-                    if self.wait_budget.evaluate(hit.transfer_bytes, replaced).allowed {
-                        if let Some(tid) = self.initiate_temper_restore(
-                            self.waiting[idx].req.id,
-                            &history,
-                            &hit,
-                            gpu_match.as_ref().map(|m| m.id),
-                        )? {
-                            self.waiting[idx].waiting_ticket = Some(tid);
-                            idx += 1;
-                            continue;
+            if self.prefix_cache_enabled && max_lookup > 0 {
+                if let Some(store) = self.host_store.as_mut() {
+                    if let Some(hit) = store.lookup(&history, resident_consumed) {
+                        if (hit.consumed_tokens as usize) <= max_lookup {
+                            let replaced = hit.consumed_tokens.saturating_sub(resident_consumed);
+                            if self.wait_budget.evaluate(hit.transfer_bytes, replaced).allowed {
+                                if let Some(tid) = self.initiate_temper_restore(
+                                    self.waiting[idx].req.id,
+                                    &history,
+                                    &hit,
+                                    gpu_match.as_ref().map(|m| m.id),
+                                )? {
+                                    self.waiting[idx].waiting_ticket = Some(tid);
+                                    idx += 1;
+                                    continue;
+                                }
+                            }
                         }
                     }
                 }
             }
 
             // 3. Reserve uncached prompt pages + 1 output page, evicting unpinned GDSF victims as needed.
-            let uncached_tokens = prompt_len.saturating_sub(resident_consumed as usize);
-            let needed_pages = self.pages_for_tokens(uncached_tokens) + 1;
+            let pinned_pages = gpu_match
+                .as_ref()
+                .map(|m| m.full_page_chain.len())
+                .unwrap_or(0);
+            let needed_pages = (self.pages_for_tokens(prompt_len) + 1)
+                .saturating_sub(pinned_pages)
+                .max(1);
             if !self.ensure_free_pages(needed_pages)? {
                 // Non-blocking: skip this request and inspect smaller requests behind it!
                 idx += 1;
@@ -632,6 +728,7 @@ impl UsefulWorkScheduler {
 
             let mut pinned_cp = None;
             let mut needs_restore = false;
+            let mut needs_uma_restore = None;
             let mut needs_resume = false;
             if let Some(m) = gpu_match {
                 self.prefix_tree.pin(m.id)?;
@@ -643,6 +740,8 @@ impl UsefulWorkScheduler {
                     .saturating_add(resident_consumed);
                 if self.has_program_kind(ProgramKind::Restore) {
                     needs_restore = true;
+                } else {
+                    needs_uma_restore = Some(m.snapshot);
                 }
                 if m.key.consumed_tokens as usize == prompt_len
                     && self.has_program_kind(ProgramKind::Resume)
@@ -653,20 +752,30 @@ impl UsefulWorkScheduler {
                 self.prefix_misses_total += 1;
             }
 
-            let needs_init = !needs_restore && self.has_program_kind(ProgramKind::Init);
+            let needs_init =
+                !needs_restore && needs_uma_restore.is_none() && self.has_program_kind(ProgramKind::Init);
+            let checkpoint_targets = self.compute_checkpoint_targets(
+                prompt_len,
+                resident_consumed as usize,
+                &waiting_item.req.message_cuts,
+            );
             let resident = ResidentRequest {
                 handle,
                 prompt_tokens: waiting_item.req.prompt_tokens,
+                message_cuts: waiting_item.req.message_cuts,
                 generated_tokens: Vec::new(),
                 max_output_tokens: waiting_item.req.max_output_tokens,
                 seed: waiting_item.req.seed,
                 sampling: waiting_item.req.sampling,
                 core_parameters: waiting_item.req.core_parameters,
                 consumed_tokens: resident_consumed as usize,
+                cached_prompt_tokens: resident_consumed as usize,
+                checkpoint_targets,
                 constrained: waiting_item.req.constrained,
                 has_host_stops: waiting_item.req.has_host_stops,
                 needs_init,
                 needs_restore,
+                needs_uma_restore,
                 needs_resume,
                 needs_terminal_snapshot: false,
                 preempting: false,
@@ -833,6 +942,7 @@ impl UsefulWorkScheduler {
             req: SchedulerRequest {
                 id: r.handle.id,
                 prompt_tokens: full_prompt,
+                message_cuts: Vec::new(),
                 max_output_tokens: remaining_budget.max(1),
                 seed: derived_seed,
                 sampling: r.sampling,
@@ -870,12 +980,14 @@ impl UsefulWorkScheduler {
         let mut proj_now_ns = self.now_ns;
         let mut views: Vec<RunnableRequestView> = Vec::with_capacity(self.resident.len());
 
-        for (idx, r) in self.resident.values().enumerate() {
-            if r.cancelled {
+        for r in self.resident.values() {
+            if r.cancelled || r.needs_uma_restore.is_some() {
                 continue;
             }
             let mut svc = r.service.clone();
             let mut rem_output = r.remaining_output();
+            let mut inflight_prefill_tokens = 0usize;
+            let mut inflight_terminal_prefill = false;
             for inflight in &self.inflight {
                 let dt_ms = (inflight.plan.estimated_duration_ns as f64) / 1_000_000.0;
                 proj_now_ns = proj_now_ns.saturating_add(inflight.plan.estimated_duration_ns);
@@ -883,7 +995,7 @@ impl UsefulWorkScheduler {
                     .plan
                     .lanes
                     .iter()
-                    .find(|l| l.request_id == r.handle.id)
+                    .find(|l| l.request_id == r.handle.id && l.generation == r.handle.generation)
                 {
                     svc = svc.projected(
                         dt_ms,
@@ -892,14 +1004,45 @@ impl UsefulWorkScheduler {
                         proj_now_ns,
                         self.policy.adaptation_ms,
                     );
-                    if let PlannedPhase::Decode { width } = lane.phase {
-                        rem_output = rem_output.saturating_sub(width);
+                    match lane.phase {
+                        PlannedPhase::Decode { width } => {
+                            rem_output = rem_output.saturating_sub(width);
+                        }
+                        PlannedPhase::Prefill { tokens, terminal } => {
+                            inflight_prefill_tokens = inflight_prefill_tokens.saturating_add(tokens);
+                            if terminal {
+                                inflight_terminal_prefill = true;
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
+            if inflight_terminal_prefill {
+                continue;
+            }
 
+            let proj_consumed = (r.consumed_tokens + inflight_prefill_tokens).min(r.prompt_tokens.len());
+            // If an in-flight Prefill frame will land on a checkpoint target, pause planning for
+            // this slot until that frame completes and its UMA state row is safely snapshotted!
+            let inflight_hits_checkpoint = inflight_prefill_tokens > 0
+                && r.checkpoint_targets
+                    .iter()
+                    .any(|&(off, _)| off > r.consumed_tokens && off <= proj_consumed);
+            if inflight_hits_checkpoint {
+                continue;
+            }
+
+            let proj_remaining_prompt = r.prompt_tokens.len().saturating_sub(proj_consumed);
+            let next_checkpoint_target = r
+                .checkpoint_targets
+                .iter()
+                .map(|&(off, _)| off)
+                .find(|&off| off > proj_consumed);
+
+            let view_idx = views.len();
             views.push(RunnableRequestView {
-                index: idx,
+                index: view_idx,
                 request_id: r.handle.id,
                 slot: r.handle.slot,
                 generation: r.handle.generation,
@@ -908,7 +1051,9 @@ impl UsefulWorkScheduler {
                 needs_resume: r.needs_resume,
                 needs_terminal_snapshot: r.needs_terminal_snapshot,
                 terminal_since_ns: r.terminal_since_ns,
-                remaining_prompt_tokens: r.remaining_prompt(),
+                consumed_tokens: proj_consumed,
+                remaining_prompt_tokens: proj_remaining_prompt,
+                next_checkpoint_target,
                 remaining_output_budget: rem_output,
                 constrained: r.constrained,
                 has_host_stops: r.has_host_stops,
@@ -918,7 +1063,7 @@ impl UsefulWorkScheduler {
             });
         }
 
-        select_plan(
+        let plan = select_plan(
             &self.catalog,
             &views,
             &self.costs,
@@ -926,7 +1071,14 @@ impl UsefulWorkScheduler {
             &self.policy,
             proj_now_ns,
             self.inflight.len(),
-        )
+        )?;
+        // Phase transitions require draining outstanding frames first (matching executor guard).
+        if let Some(last) = self.inflight.back() {
+            if last.plan.kind != plan.kind {
+                return None;
+            }
+        }
+        Some(plan)
     }
 
     /// Commit an immutable [`ScheduledPlan`] at GPU fence `fence` without re-running selection.
@@ -1028,8 +1180,10 @@ impl UsefulWorkScheduler {
         let mut committed_tokens_by_id: HashMap<u64, f64> = HashMap::new();
         let mut bursts = Vec::new();
         let mut slots_to_retire: Vec<(usize, bool)> = Vec::new();
+        let mut checkpoints_to_publish: Vec<(usize, usize, RetentionRole)> = Vec::new();
 
         let has_snapshot_prog = self.has_program_kind(ProgramKind::Snapshot);
+        let prefix_cache_enabled = self.prefix_cache_enabled;
         for (lane_idx, lane) in committed.plan.lanes.iter().enumerate() {
             let Some(res) = self.resident.get_mut(&lane.slot) else {
                 continue;
@@ -1058,6 +1212,17 @@ impl UsefulWorkScheduler {
                     res.consumed_tokens = (res.consumed_tokens + tokens).min(res.prompt_tokens.len());
                     self.prefill_tokens_total =
                         self.prefill_tokens_total.saturating_add(tokens as u64);
+                    if !terminal && prefix_cache_enabled && !res.cancelled {
+                        if let Some(pos) = res
+                            .checkpoint_targets
+                            .iter()
+                            .position(|&(off, _)| off == res.consumed_tokens)
+                        {
+                            let (off, role) = res.checkpoint_targets[pos];
+                            res.checkpoint_targets.retain(|&(t, _)| t > off);
+                            checkpoints_to_publish.push((lane.slot, off, role));
+                        }
+                    }
                     let mut emitted = Vec::new();
                     let mut finished = false;
                     let mut finish_reason = None;
@@ -1111,6 +1276,7 @@ impl UsefulWorkScheduler {
                             finished,
                             finish_reason,
                             prompt_tokens_consumed: res.consumed_tokens,
+                            cached_prompt_tokens: res.cached_prompt_tokens,
                             total_generated: res.generated_tokens.len(),
                         });
                     }
@@ -1227,6 +1393,7 @@ impl UsefulWorkScheduler {
                         finished,
                         finish_reason,
                         prompt_tokens_consumed: res.consumed_tokens,
+                        cached_prompt_tokens: res.cached_prompt_tokens,
                         total_generated: res.generated_tokens.len(),
                     });
                     if finished {
@@ -1241,6 +1408,11 @@ impl UsefulWorkScheduler {
             }
         }
 
+        // 2b. Publish page-aligned prefill checkpoints reached in this frame and queue UMA snapshots.
+        for (slot, consumed, role) in checkpoints_to_publish {
+            self.publish_resident_prefill_checkpoint(slot, consumed, role, fence)?;
+        }
+
         // 3. Update service history across all participants of this interval.
         let interval_ms = (credited_ns.max(1) as f64) / 1_000_000.0;
         for h in committed.participant_handles {
@@ -1250,12 +1422,15 @@ impl UsefulWorkScheduler {
                         .get(&h.id)
                         .copied()
                         .unwrap_or(0.0);
-                    let is_decoding = res.remaining_prompt() == 0;
+                    let is_decode_step = matches!(
+                        committed.plan.kind,
+                        ProgramKind::Decode | ProgramKind::Speculative
+                    );
                     res.service.record_interval(
                         fence,
                         interval_ms,
                         toks,
-                        is_decoding,
+                        is_decode_step,
                         self.policy.adaptation_ms,
                     );
                 }
@@ -1445,6 +1620,17 @@ impl UsefulWorkScheduler {
             .resident
             .values()
             .find(|r| r.handle.id == request_id)?;
+        let inflight_prefill: usize = self
+            .inflight
+            .iter()
+            .flat_map(|c| c.plan.lanes.iter())
+            .filter(|l| l.request_id == r.handle.id && l.generation == r.handle.generation)
+            .map(|l| match l.phase {
+                PlannedPhase::Prefill { tokens, .. } => tokens,
+                _ => 0,
+            })
+            .sum();
+        let staged_consumed = (r.consumed_tokens + inflight_prefill).min(r.prompt_tokens.len());
         let mut physical_pages = Vec::new();
         if let Some(cid) = r.pinned_checkpoint {
             if let Ok(chain) = self.prefix_tree.full_page_chain(cid) {
@@ -1458,7 +1644,7 @@ impl UsefulWorkScheduler {
             .unwrap_or((1.0, 1.0, 0));
         Some(ActiveRequestStageView {
             prompt_tokens: r.prompt_tokens.clone(),
-            consumed_tokens: r.consumed_tokens,
+            consumed_tokens: staged_consumed,
             generated_tokens: r.generated_tokens.clone(),
             physical_pages,
             max_output_tokens: r.max_output_tokens,
@@ -1468,6 +1654,175 @@ impl UsefulWorkScheduler {
             seed: r.seed,
             core_parameters: self.stage_core_parameters(&r.core_parameters),
         })
+    }
+
+    fn compute_checkpoint_targets(
+        &self,
+        prompt_len: usize,
+        resident_consumed: usize,
+        cuts: &[MessageCut],
+    ) -> Vec<(usize, RetentionRole)> {
+        if !self.prefix_cache_enabled || !self.has_program_kind(ProgramKind::Prefill) {
+            return Vec::new();
+        }
+        let mut by_offset: BTreeMap<usize, RetentionRole> = BTreeMap::new();
+        for cut in cuts {
+            if cut.token_offset >= self.page_tokens {
+                let aligned = (cut.token_offset / self.page_tokens) * self.page_tokens;
+                if aligned > resident_consumed && aligned < prompt_len {
+                    by_offset
+                        .entry(aligned)
+                        .and_modify(|existing| {
+                            if cut.role > *existing {
+                                *existing = cut.role;
+                            }
+                        })
+                        .or_insert(cut.role);
+                }
+            }
+        }
+        let final_boundary = (prompt_len.saturating_sub(1) / self.page_tokens) * self.page_tokens;
+        if final_boundary > resident_consumed && final_boundary < prompt_len {
+            by_offset
+                .entry(final_boundary)
+                .or_insert(RetentionRole::Endpoint);
+        }
+        by_offset.into_iter().collect()
+    }
+
+    fn publish_resident_prefill_checkpoint(
+        &mut self,
+        slot: usize,
+        consumed: usize,
+        role: RetentionRole,
+        fence: u64,
+    ) -> Result<(), ForgeError> {
+        if consumed == 0 || consumed % self.page_tokens != 0 {
+            return Ok(());
+        }
+        let (old_pinned, pinned_consumed, tokens_prefix, core_params, owned_len) = {
+            let Some(res) = self.resident.get(&slot) else {
+                return Ok(());
+            };
+            if res.cancelled || res.consumed_tokens < consumed {
+                return Ok(());
+            }
+            let pinned_consumed = res
+                .pinned_checkpoint
+                .and_then(|cid| self.prefix_tree.get(cid))
+                .map(|n| n.key.consumed_tokens as usize)
+                .unwrap_or(0);
+            (
+                res.pinned_checkpoint,
+                pinned_consumed,
+                res.prompt_tokens[..consumed].to_vec(),
+                res.core_parameters.clone(),
+                res.owned_pages.len(),
+            )
+        };
+        if consumed <= pinned_consumed {
+            return Ok(());
+        }
+        let delta_pages = (consumed - pinned_consumed) / self.page_tokens;
+        if delta_pages == 0 || owned_len < delta_pages {
+            return Ok(());
+        }
+
+        let hist = self.prefix_history_for(&tokens_prefix, &core_params);
+        let Some(key) = hist.key_at(consumed as u64) else {
+            return Ok(());
+        };
+        let Some(bucket_digest) = hist.bucket_digest_at(consumed as u64) else {
+            return Ok(());
+        };
+
+        // Handle concurrent duplicate prefix cleanly: adopt the existing node and retire our
+        // duplicate pages without allocating another snapshot row.
+        if let Some(existing_id) = self.prefix_tree.id_for_key(&key) {
+            self.prefix_tree.pin(existing_id)?;
+            let _ = self.prefix_tree.touch(existing_id);
+            if let Some(old_cid) = old_pinned {
+                let _ = self.prefix_tree.unpin(old_cid);
+            }
+            let dup_pages: Vec<PageId> = {
+                let res = self.resident.get_mut(&slot).expect("slot present");
+                res.pinned_checkpoint = Some(existing_id);
+                res.owned_pages.drain(..delta_pages).collect()
+            };
+            if !dup_pages.is_empty() {
+                self.prefix_tree
+                    .enqueue_retired(superalloy_temper::RetiredResources {
+                        pages: dup_pages,
+                        snapshot: None,
+                        retire_after: Fence(fence),
+                    });
+            }
+            return Ok(());
+        }
+
+        if !self.ensure_free_snapshot(fence) {
+            return Ok(());
+        }
+        let Some(snap) = self.prefix_tree.snapshots.alloc() else {
+            return Ok(());
+        };
+
+        let tail_pages: Vec<PageId> = {
+            let res = self.resident.get_mut(&slot).expect("slot present");
+            res.owned_pages.drain(..delta_pages).collect()
+        };
+
+        match self.prefix_tree.publish(
+            old_pinned,
+            key,
+            bucket_digest,
+            tail_pages.clone(),
+            snap,
+            role,
+            Fence(fence),
+        ) {
+            Ok(new_cid) => {
+                self.prefix_tree.pin(new_cid)?;
+                if let Some(old_cid) = old_pinned {
+                    let _ = self.prefix_tree.unpin(old_cid);
+                }
+                if let Some(res) = self.resident.get_mut(&slot) {
+                    res.pinned_checkpoint = Some(new_cid);
+                }
+                let has_host_store = self.host_store.is_some();
+                let full_pages = if has_host_store {
+                    self.prefix_tree.full_page_chain(new_cid).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                self.pending_uma_snapshots.push(PendingUmaSnapshot {
+                    dst_snapshot: snap,
+                    src_slot: slot,
+                    checkpoint_id: new_cid,
+                    tokens: if has_host_store {
+                        tokens_prefix
+                    } else {
+                        Vec::new()
+                    },
+                    core_parameters: if has_host_store {
+                        core_params
+                    } else {
+                        Vec::new()
+                    },
+                    full_pages,
+                });
+            }
+            Err(_) => {
+                // Rollback cleanly so neither pages nor snapshot row are leaked.
+                self.prefix_tree.snapshots.free(snap);
+                if let Some(res) = self.resident.get_mut(&slot) {
+                    let mut restored = tail_pages;
+                    restored.append(&mut res.owned_pages);
+                    res.owned_pages = restored;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn release_resident_resources(&mut self, r: &ResidentRequest, fence: Fence) {

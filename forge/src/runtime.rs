@@ -20,8 +20,8 @@ use tokio::sync::mpsc as tokio_mpsc;
 use crate::error::ForgeError;
 use crate::executor::{PipeliningContext, PoisonState, ProgramExecutor};
 use crate::frontend::{
-    ChatTemplate, CompiledGrammar, NativeTokenizer, ParsedToolCall, StopConfig,
-    StreamingOutputParser,
+    ChatTemplate, CompiledGrammar, MessageCut, NativeTokenizer, OutputStart, ParsedToolCall,
+    StopConfig, StreamingOutputParser,
 };
 use crate::limits::{parse_pool_address, KvCacheLimit, MemoryLimit};
 use crate::metrics::ForgeMetrics;
@@ -82,6 +82,8 @@ impl Default for EngineConfig {
 #[derive(Debug)]
 pub struct InferenceRequest {
     pub prompt_tokens: Vec<u32>,
+    pub message_cuts: Vec<MessageCut>,
+    pub initial_start: OutputStart,
     pub max_output_tokens: usize,
     pub sampling: ResolvedSamplingRequest,
     pub core_parameters: Vec<(String, f32)>,
@@ -106,6 +108,7 @@ pub enum StreamEvent {
     Done {
         finish_reason: FinishReason,
         prompt_tokens: usize,
+        cached_prompt_tokens: usize,
         completion_tokens: usize,
     },
     Error {
@@ -179,6 +182,7 @@ struct ActiveStreamState {
     image_tensor_bytes: Option<Vec<u8>>,
     tx: tokio_mpsc::UnboundedSender<StreamEvent>,
     prompt_tokens: usize,
+    cached_prompt_tokens: usize,
     completion_tokens: usize,
     finished: bool,
 }
@@ -323,6 +327,7 @@ impl EngineHandle {
             model.post_load_residency_bytes,
         );
 
+        let prefix_cache_enabled = !model.has_unpaged_local_kv() && model.sizing.snapshot_rows > 0;
         let scheduler = UsefulWorkScheduler::new(
             &serving.model_id,
             &serving.graphs,
@@ -338,6 +343,7 @@ impl EngineHandle {
             effective_policy,
             host_store,
         )?
+        .with_prefix_cache_enabled(prefix_cache_enabled)
         .with_core_parameter_specs(serving.core_parameters.clone())
         .with_eos_token_ids(eos_token_ids);
         let ingress_limit = scheduler.ingress_limit();
@@ -665,10 +671,13 @@ fn run_worker_loop(
                         info.frontend_contract.as_ref(),
                         req.verbatim,
                         req.stops,
+                        req.initial_start,
+                        Some(&tokenizer),
                     );
                     let sched_req = SchedulerRequest {
                         id: request_id,
                         prompt_tokens: req.prompt_tokens,
+                        message_cuts: req.message_cuts,
                         max_output_tokens: req.max_output_tokens,
                         seed: req.seed,
                         sampling: Some(req.sampling),
@@ -700,6 +709,7 @@ fn run_worker_loop(
                             image_tensor_bytes: req.image_tensor_bytes,
                             tx,
                             prompt_tokens: prompt_len,
+                            cached_prompt_tokens: 0,
                             completion_tokens: 0,
                             finished: false,
                         },
@@ -761,9 +771,29 @@ fn run_worker_loop(
         }
         let _ = scheduler.ensure_decode_page_growth();
 
+        // 3b. Execute any pending UMA prefix state-row restores cleanly once GPU pipeline is idle.
+        let mut waiting_for_uma_restore = false;
+        if scheduler.has_pending_uma_restores() {
+            if executor.inflight_count() == 0 {
+                let mut restore_failed = false;
+                for (slot, snap) in scheduler.take_pending_uma_restores() {
+                    if let Err(e) = executor.model_mut().copy_state_row(slot as u32, snap.0) {
+                        executor.inject_fault(format!("UMA prefix restore failed: {e}"));
+                        restore_failed = true;
+                        break;
+                    }
+                }
+                if restore_failed {
+                    continue;
+                }
+            } else {
+                waiting_for_uma_restore = true;
+            }
+        }
+
         // 4. Plan & submit next GPU step while pipeline slot is open.
         let mut waiting_for_host_staged_decode = false;
-        if !shutting_down || scheduler.active_count() > 0 {
+        if !waiting_for_uma_restore && (!shutting_down || scheduler.active_count() > 0) {
             if let Some(plan) = scheduler.plan() {
                 let host_staged_decode = plan_binds_host_decode_tokens(&plan, executor.model());
                 if host_staged_decode && executor.inflight_count() > 0 {
@@ -808,6 +838,7 @@ fn run_worker_loop(
         let completed_res = if executor.inflight_count() > 0
             && (executor.inflight_count() >= 2
                 || waiting_for_host_staged_decode
+                || waiting_for_uma_restore
                 || scheduler.plan().is_none()
                 || shutting_down)
         {
@@ -835,6 +866,52 @@ fn run_worker_loop(
                     .complete(frame.fence, &frame.records, frame.timing, done_ns);
                 match plan_reason {
                     Ok(bursts) => {
+                        // Execute any UMA prefix state-row snapshots queued by `complete()`
+                        // immediately after frame completion and before any next step mutates `slot`.
+                        let pending_snaps = scheduler.drain_pending_uma_snapshots();
+                        let mut snap_failed = false;
+                        for snap_req in pending_snaps {
+                            if let Err(e) = executor
+                                .model_mut()
+                                .copy_state_row(snap_req.dst_snapshot.0, snap_req.src_slot as u32)
+                            {
+                                executor.inject_fault(format!("UMA prefix snapshot failed: {e}"));
+                                snap_failed = true;
+                                break;
+                            }
+                            if !snap_req.full_pages.is_empty() {
+                                let mut full_page_bytes =
+                                    Vec::with_capacity(snap_req.full_pages.len());
+                                let mut pages_ok = true;
+                                for pid in &snap_req.full_pages {
+                                    match executor.model().read_kv_page_bytes(pid.0) {
+                                        Ok(b) => full_page_bytes.push(b),
+                                        Err(_) => {
+                                            pages_ok = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if pages_ok {
+                                    if let Ok(row_bytes) = executor
+                                        .model()
+                                        .read_state_row_bytes(snap_req.dst_snapshot.0)
+                                    {
+                                        let _ = scheduler
+                                            .offer_checkpoint_to_host_with_core_parameters(
+                                                &snap_req.tokens,
+                                                &snap_req.core_parameters,
+                                                full_page_bytes,
+                                                row_bytes,
+                                            );
+                                    }
+                                }
+                            }
+                        }
+                        if snap_failed {
+                            continue;
+                        }
+
                         metrics.record_execution(
                             crate::scheduler::policy::SelectionReason::Ordinary,
                             frame.timing.gpu_duration_ns.max(1),
@@ -846,6 +923,7 @@ fn run_worker_loop(
                             let mut finish_reason = burst.finish_reason;
 
                             if let Some(st) = streams.get_mut(&req_id) {
+                                st.cached_prompt_tokens = burst.cached_prompt_tokens;
                                 let mut out_content = String::new();
                                 let mut out_reasoning = String::new();
                                 let mut out_tools = Vec::new();
@@ -926,6 +1004,7 @@ fn run_worker_loop(
                                     let _ = st.tx.send(StreamEvent::Done {
                                         finish_reason: finish_reason.unwrap_or(FinishReason::Stop),
                                         prompt_tokens: st.prompt_tokens,
+                                        cached_prompt_tokens: st.cached_prompt_tokens,
                                         completion_tokens: st.completion_tokens,
                                     });
                                     metrics
@@ -1479,6 +1558,7 @@ mod tests {
             .enqueue_request(SchedulerRequest {
                 id: 101,
                 prompt_tokens: vec![11, 22, 33, 44, 55],
+                message_cuts: Vec::new(),
                 max_output_tokens: 16,
                 seed: 0xDEAD_BEEF_1234_5678,
                 sampling: Some(sampling),
@@ -1506,12 +1586,19 @@ mod tests {
         streams.insert(
             101,
             ActiveStreamState {
-                parser: StreamingOutputParser::from_contract(None, true, StopConfig::default()),
+                parser: StreamingOutputParser::from_contract(
+                    None,
+                    true,
+                    StopConfig::default(),
+                    OutputStart::Content,
+                    None,
+                ),
                 grammar: None,
                 sampling,
                 image_tensor_bytes: None,
                 tx,
                 prompt_tokens: 5,
+                cached_prompt_tokens: 0,
                 completion_tokens: 0,
                 finished: false,
             },
@@ -1804,6 +1891,7 @@ mod tests {
             .enqueue_request(SchedulerRequest {
                 id: 7,
                 prompt_tokens: vec![10, 20, 30, 40, 50, 60],
+                message_cuts: Vec::new(),
                 max_output_tokens: 8,
                 seed: 99,
                 sampling: None,
@@ -1930,6 +2018,7 @@ mod tests {
             .enqueue_request(SchedulerRequest {
                 id: 1,
                 prompt_tokens: vec![1, 2, 3],
+                message_cuts: Vec::new(),
                 max_output_tokens: 10,
                 seed: 111,
                 sampling: Some(s1),
@@ -1943,6 +2032,7 @@ mod tests {
             .enqueue_request(SchedulerRequest {
                 id: 2,
                 prompt_tokens: vec![4, 5, 6, 7, 8],
+                message_cuts: Vec::new(),
                 max_output_tokens: 12,
                 seed: 222,
                 sampling: Some(s2),
@@ -2175,11 +2265,15 @@ mod tests {
             )
             .unwrap();
 
+        let mut extended_prompt = prompt.clone();
+        extended_prompt.push(99);
+
         // Request 1: steering_scale=0.0, different non-prefix-affecting alpha=1.5 -> MUST HIT!
         sched
             .enqueue_request(SchedulerRequest {
                 id: 1,
-                prompt_tokens: prompt.clone(),
+                prompt_tokens: extended_prompt.clone(),
+                message_cuts: Vec::new(),
                 max_output_tokens: 8,
                 seed: 1,
                 sampling: None,
@@ -2197,7 +2291,8 @@ mod tests {
         sched
             .enqueue_request(SchedulerRequest {
                 id: 2,
-                prompt_tokens: prompt.clone(),
+                prompt_tokens: extended_prompt,
+                message_cuts: Vec::new(),
                 max_output_tokens: 8,
                 seed: 2,
                 sampling: None,
@@ -2271,6 +2366,7 @@ mod tests {
             .enqueue_request(SchedulerRequest {
                 id: 1,
                 prompt_tokens: vec![1, 2, 3],
+                message_cuts: Vec::new(),
                 max_output_tokens: 10,
                 seed: 10,
                 sampling: None,
@@ -2288,6 +2384,7 @@ mod tests {
             .enqueue_request(SchedulerRequest {
                 id: 2,
                 prompt_tokens: vec![4, 5, 6, 7],
+                message_cuts: Vec::new(),
                 max_output_tokens: 10,
                 seed: 20,
                 sampling: None,

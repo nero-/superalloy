@@ -30,7 +30,7 @@
   "context_limit": 1048576,
   "draft_checkpoint_dir": "/Users/jg/.cache/superalloy/models/Inkling-2-Mini-DFlash2",
   "draft_validated": true,
-  "export_seconds": 52.039,
+  "export_seconds": 55.899,
   "gates": {
     "all_passed": true,
     "checkpoint_validated": true,
@@ -47,5 +47,5 @@
     "passed": true
   },
   "speculative_method": "dflash2",
-  "timestamp_utc": "2026-12-17T10:12:59.194311+00:00"
+  "timestamp_utc": "2026-12-17T12:56:09.685835+00:00"
 }

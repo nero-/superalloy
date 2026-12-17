@@ -19,6 +19,7 @@ pub struct RequestServiceState {
     /// that interval's delivery count from `0` to `1` without rewinding later intervals.
     last_completed_fence: Option<u64>,
     last_interval_ms: f64,
+    last_interval_is_decode: bool,
     last_interval_prev_delivery_rate: Option<f64>,
     last_interval_delivery_published: bool,
     /// Host timestamp (ns) of the last visible output publication (drives decode output age `A_i`).
@@ -32,6 +33,7 @@ impl RequestServiceState {
             delivery_rate_per_ms: None,
             last_completed_fence: None,
             last_interval_ms: 0.0,
+            last_interval_is_decode: false,
             last_interval_prev_delivery_rate: None,
             last_interval_delivery_published: false,
             last_published_ns: admitted_ns,
@@ -56,7 +58,7 @@ impl RequestServiceState {
         if delivery_fairness <= 0.0 {
             return 0.0;
         }
-        let z = self.delivery_rate_per_ms.unwrap_or(0.02).max(1e-6);
+        let z = self.delivery_rate_per_ms.unwrap_or(0.06).max(1e-6);
         delivery_fairness / z
     }
 
@@ -81,6 +83,7 @@ impl RequestServiceState {
 
         self.last_completed_fence = Some(fence);
         self.last_interval_ms = interval_ms;
+        self.last_interval_is_decode = is_decoding;
         self.last_interval_prev_delivery_rate = self.delivery_rate_per_ms;
         self.last_interval_delivery_published = false;
 
@@ -95,7 +98,10 @@ impl RequestServiceState {
     /// host publication timestamp `now_ns`.
     pub fn published_output(&mut self, fence: u64, now_ns: u64, adaptation_ms: f64) {
         self.last_published_ns = now_ns;
-        if self.last_completed_fence != Some(fence) || self.last_interval_delivery_published {
+        if !self.last_interval_is_decode
+            || self.last_completed_fence != Some(fence)
+            || self.last_interval_delivery_published
+        {
             return;
         }
         self.last_interval_delivery_published = true;
@@ -134,5 +140,31 @@ impl RequestServiceState {
             }
         }
         copy
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_prefill_never_pollutes_delivery_rate() {
+        let mut svc = RequestServiceState::new(0);
+        // Simulate a 1,300 ms TerminalPrefill (is_decoding = false) that emits tok_0.
+        svc.record_interval(1, 1_300.0, 2_049.0, false, 100.0);
+        svc.published_output(1, 1_300_000_000, 100.0);
+        assert!(
+            svc.delivery_rate_per_ms.is_none(),
+            "prefill interval must not set delivery_rate_per_ms (got {:?})",
+            svc.delivery_rate_per_ms
+        );
+        // delivery_price stays at clean decode default (~66.7, NOT 4.0 / (1/1300) = 5200!).
+        assert!((svc.delivery_price(4.0) - (4.0 / 0.06)).abs() < 1e-6);
+
+        // Subsequent real decode interval (35 ms, is_decoding = true) updates delivery_rate_per_ms.
+        svc.record_interval(2, 35.0, 4.0, true, 100.0);
+        svc.published_output(2, 1_335_000_000, 100.0);
+        let z = svc.delivery_rate_per_ms.expect("decode interval sets delivery_rate_per_ms");
+        assert!((z - 1.0 / 35.0).abs() < 1e-6);
     }
 }

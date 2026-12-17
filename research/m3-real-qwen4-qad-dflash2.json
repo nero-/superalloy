@@ -45,7 +45,7 @@
   "context_limit": 1048576,
   "draft_checkpoint_dir": "/Users/jg/.cache/superalloy/models/Qwen4-35B-A3B-Dflash2",
   "draft_validated": true,
-  "export_seconds": 106.468,
+  "export_seconds": 126.889,
   "gates": {
     "all_passed": true,
     "canonical_35b_residency_pass": true,
@@ -64,14 +64,21 @@
   "ple_rows": 160003584,
   "ple_sidecar_path": null,
   "ple_storage": "uma",
+  "prefill_buckets": [
+    32,
+    128,
+    512,
+    2048
+  ],
   "quant_algo": "MIXED_PRECISION",
   "schema_version": 1,
+  "scratch_bytes": 313344000,
   "serve_smoke": {
     "executed": false,
     "passed": true
   },
   "speculative_method": "dflash2",
-  "timestamp_utc": "2026-12-17T10:11:32.178591+00:00",
+  "timestamp_utc": "2026-12-17T12:52:58.207287+00:00",
   "total_weight_bytes": 34198372120,
   "weight_bytes_per_decode_step": 3317340416
 }

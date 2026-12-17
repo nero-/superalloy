@@ -524,7 +524,20 @@ impl PrefixCheckpointTree {
 
     /// O(1)-bucket longest-prefix lookup against `history` for checkpoints ready by `completed_fence`.
     pub fn lookup(&self, history: &PrefixHistory) -> Option<CheckpointMatch> {
-        let max_len = history.len();
+        self.lookup_up_to(history, history.len() as usize)
+    }
+
+    /// O(1)-bucket longest-prefix lookup against `history` capped at `max_consumed` tokens
+    /// for checkpoints ready by `completed_fence`.
+    pub fn lookup_up_to(
+        &self,
+        history: &PrefixHistory,
+        max_consumed: usize,
+    ) -> Option<CheckpointMatch> {
+        let max_len = history.len().min(max_consumed as u64);
+        if max_len == 0 {
+            return None;
+        }
         for (_boundary, bucket_digest) in history.bucket_digests_descending(max_len, 0) {
             let Some(candidates) = self.buckets.get(&bucket_digest) else {
                 continue;
@@ -771,5 +784,55 @@ impl PrefixCheckpointTree {
         if let Some(snap) = res.snapshot {
             self.snapshots.free(snap);
         }
+    }
+}
+
+#[cfg(test)]
+mod lookup_up_to_tests {
+    use super::*;
+    use crate::hash::{OffloadIdentity, StateMode};
+
+    #[test]
+    fn lookup_up_to_caps_match_strictly_at_max_consumed() {
+        let mut tree = PrefixCheckpointTree::new(16, 4096, 1024, 32, 5, 8).unwrap();
+        let id = OffloadIdentity::derive("test-model", StateMode::Ordinary);
+        let tokens: Vec<u32> = (0..64).collect();
+        let hist = PrefixHistory::new(id, &tokens);
+
+        let p1 = tree.pages.alloc(2).unwrap();
+        let s1 = tree.snapshots.alloc().unwrap();
+        let cp32 = tree
+            .publish(
+                None,
+                hist.key_at(32).unwrap(),
+                hist.bucket_digest_at(32).unwrap(),
+                p1,
+                s1,
+                RetentionRole::Message,
+                Fence(0),
+            )
+            .unwrap();
+
+        let p2 = tree.pages.alloc(2).unwrap();
+        let s2 = tree.snapshots.alloc().unwrap();
+        let cp64 = tree
+            .publish(
+                Some(cp32),
+                hist.key_at(64).unwrap(),
+                hist.bucket_digest_at(64).unwrap(),
+                p2,
+                s2,
+                RetentionRole::Endpoint,
+                Fence(0),
+            )
+            .unwrap();
+
+        assert_eq!(tree.lookup(&hist).unwrap().id, cp64);
+        assert_eq!(tree.lookup_up_to(&hist, 64).unwrap().id, cp64);
+        // Capping to `prompt_len - 1` (63) skips cp64 and falls back to ancestor cp32!
+        assert_eq!(tree.lookup_up_to(&hist, 63).unwrap().id, cp32);
+        assert_eq!(tree.lookup_up_to(&hist, 32).unwrap().id, cp32);
+        assert!(tree.lookup_up_to(&hist, 31).is_none());
+        assert!(tree.lookup_up_to(&hist, 0).is_none());
     }
 }

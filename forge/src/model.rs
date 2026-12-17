@@ -167,6 +167,10 @@ pub struct NativeModel {
     scratch_alloc_ids: Vec<u32>,
     state_row_alloc_ids: Vec<u32>,
     kv_page_alloc_ids: Vec<u32>,
+    /// Optional fixed draft KV ring allocations (`state.draft_kv_ring_{k,v}`) and verified layout.
+    draft_kv_ring_alloc_ids: Vec<u32>,
+    draft_kv_ring_layers: usize,
+    draft_kv_ring_state_rows: u32,
     /// Live `MTLTensor` handles indexed by `TensorDescriptor.id`.
     tensors: HashMap<u32, Tensor>,
     /// Queue-level residency set pinning all weights, state, KV planes, tensors, and pipelines.
@@ -275,6 +279,8 @@ impl NativeModel {
         //    skip Transient).
         let mut allocations: HashMap<u32, LiveAllocation> = HashMap::new();
         let mut scratch_alloc_ids: Vec<u32> = Vec::new();
+        let mut draft_kv_ring_alloc_ids: Vec<u32> = Vec::new();
+        let mut dflash_knorm_layers: usize = 0;
         let mut dynamic_specs: Vec<&Allocation> = Vec::new();
         let mut fixed_bytes: u64 = 0;
 
@@ -300,6 +306,12 @@ impl NativeModel {
             fixed_bytes = fixed_bytes.saturating_add(live.buffer.allocated_size());
             if class == StorageClass::ScratchArena {
                 scratch_alloc_ids.push(alloc.id);
+            }
+            if alloc.name == "state.draft_kv_ring_k" || alloc.name == "state.draft_kv_ring_v" {
+                draft_kv_ring_alloc_ids.push(alloc.id);
+            }
+            if alloc.name.starts_with("draft.dflash2.L") && alloc.name.ends_with(".k_norm") {
+                dflash_knorm_layers += 1;
             }
             allocations.insert(alloc.id, live);
         }
@@ -489,6 +501,30 @@ impl NativeModel {
             });
         }
 
+        let mut draft_kv_ring_state_rows: u32 = sizing.total_state_rows;
+        for alloc in &dynamic_specs {
+            let dyn_s = alloc.sizing.expect("checked is_some");
+            if DynamicCapacityGroup::try_from(dyn_s.group) == Ok(DynamicCapacityGroup::StateRows)
+                && dyn_s.maximum > 0
+            {
+                draft_kv_ring_state_rows = dyn_s.maximum.min(u64::from(u32::MAX)) as u32;
+                break;
+            }
+        }
+        let draft_kv_ring_layers: usize = if dflash_knorm_layers > 0 {
+            dflash_knorm_layers
+        } else {
+            match serving.speculative.as_ref().map(|s| s.normalized_method()) {
+                Some("mtp") => 1,
+                Some("dflash2") => serving
+                    .speculative
+                    .as_ref()
+                    .map(|s| s.target_layer_ids.len())
+                    .unwrap_or(0),
+                _ => 0,
+            }
+        };
+
         let post_load_residency_bytes = residency_set.allocated_bytes();
         let post_load_device_allocated_bytes = device.info()?.current_allocated_bytes;
 
@@ -509,6 +545,9 @@ impl NativeModel {
             scratch_alloc_ids,
             state_row_alloc_ids,
             kv_page_alloc_ids,
+            draft_kv_ring_alloc_ids,
+            draft_kv_ring_layers,
+            draft_kv_ring_state_rows,
             tensors,
             residency_set,
             programs,
@@ -592,6 +631,83 @@ impl NativeModel {
 
     pub fn is_sleeping(&self) -> bool {
         self.sleeping
+    }
+
+    /// True if any fixed (non-`KvPages`) allocation has name starting with `"kv.V"` (such as
+    /// single-slot un-paged local SWA circular rings), which cannot safely share paged prefix
+    /// checkpoints without dedicated ring snapshots.
+    pub fn has_unpaged_local_kv(&self) -> bool {
+        self.allocations.values().any(|a| {
+            a.dynamic_group != Some(DynamicCapacityGroup::KvPages) && a.name.starts_with("kv.V")
+        })
+    }
+
+    /// Zero-allocation Apple Silicon UMA copy of a `ContinuationPool` state row from `src_row`
+    /// to `dst_row` (refusing `dst_row == 0`), plus matching `[layer, src_row, ..] -> [layer, dst_row, ..]`
+    /// slices in `state.draft_kv_ring_{k,v}` when their layout divides cleanly.
+    pub fn copy_state_row(&mut self, dst_row: u32, src_row: u32) -> Result<(), ForgeError> {
+        if dst_row == 0 {
+            return Err(ForgeError::Contract(
+                "cannot overwrite immutable null row 0".to_string(),
+            ));
+        }
+        if dst_row == src_row {
+            return Ok(());
+        }
+        for &id in &self.state_row_alloc_ids {
+            let alloc = self.allocations.get_mut(&id).ok_or_else(|| {
+                ForgeError::Contract(format!("state row allocation {id} missing"))
+            })?;
+            let unit = alloc.unit_bytes as usize;
+            let src_off = (src_row as usize)
+                .checked_mul(unit)
+                .ok_or_else(|| ForgeError::Capacity("state row src offset overflow".to_string()))?;
+            let dst_off = (dst_row as usize)
+                .checked_mul(unit)
+                .ok_or_else(|| ForgeError::Capacity("state row dst offset overflow".to_string()))?;
+            let bytes = alloc.buffer.as_bytes_mut();
+            if src_off + unit > bytes.len() || dst_off + unit > bytes.len() {
+                return Err(ForgeError::Capacity(format!(
+                    "state row copy ({src_row} -> {dst_row}) out of bounds for `{}`",
+                    alloc.name
+                )));
+            }
+            bytes.copy_within(src_off..src_off + unit, dst_off);
+        }
+
+        // Also copy speculative `state.draft_kv_ring_{k,v}` slices `[dl, src_row, ..] -> [dl, dst_row, ..]`
+        // when the layer/state-row dimensions divide the buffer cleanly and both rows are in range.
+        if !self.draft_kv_ring_alloc_ids.is_empty()
+            && self.draft_kv_ring_layers > 0
+            && self.draft_kv_ring_state_rows > 0
+            && src_row < self.draft_kv_ring_state_rows
+            && dst_row < self.draft_kv_ring_state_rows
+        {
+            let layers = self.draft_kv_ring_layers;
+            let total_rows = self.draft_kv_ring_state_rows as usize;
+            let divisor = layers.saturating_mul(total_rows);
+            if divisor > 0 {
+                for &id in &self.draft_kv_ring_alloc_ids {
+                    if let Some(alloc) = self.allocations.get_mut(&id) {
+                        let logical = alloc.logical_bytes as usize;
+                        if logical > 0 && logical % divisor == 0 {
+                            let row_stride = logical / divisor;
+                            let layer_stride = total_rows * row_stride;
+                            let bytes = alloc.buffer.as_bytes_mut();
+                            if logical <= bytes.len() {
+                                for dl in 0..layers {
+                                    let base = dl * layer_stride;
+                                    let src_off = base + (src_row as usize) * row_stride;
+                                    let dst_off = base + (dst_row as usize) * row_stride;
+                                    bytes.copy_within(src_off..src_off + row_stride, dst_off);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Mutable access to the ABI 6 completion records buffer (`int64[2, C, 16 + T]`).

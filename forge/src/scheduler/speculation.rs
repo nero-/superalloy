@@ -87,9 +87,20 @@ pub struct AcceptanceProfile {
 
 impl AcceptanceProfile {
     /// Initialize from the population prior (non-GPU-confidence models) with weight `2.0`.
+    ///
+    /// Floors each new request's initial survival estimate at an optimistic probe prior
+    /// (`0.75^(d+1)`) so short/random warmup prompts (e.g. `max_tokens=16` needle checks)
+    /// can never permanently starve future real prompts from probing speculative decode.
     pub fn from_population(pop: &PopulationPrior) -> Self {
+        let mut means = pop.means;
+        for (i, slot) in means.iter_mut().enumerate() {
+            let probe_floor = 0.75f64.powi((i + 1) as i32);
+            if *slot < probe_floor {
+                *slot = probe_floor;
+            }
+        }
         Self {
-            means: pop.means,
+            means,
             weights: [INITIAL_WEIGHT; MAX_DRAFT_DEPTH],
         }
     }
@@ -189,10 +200,25 @@ mod tests {
     #[test]
     fn population_prior_warms_up_then_converges_to_steady_state_ema() {
         let mut pop = PopulationPrior::new();
+        let expected_floor: f64 = 1.0 + (1..=7).map(|d| 0.75f64.powi(d)).sum::<f64>();
         let initial_exp = AcceptanceProfile::from_population(&pop).expected_output(8, 1.0, 8);
-        assert!((initial_exp - (2.0 - 0.5f64.powi(7))).abs() < 1e-9);
+        assert!((initial_exp - expected_floor).abs() < 1e-9);
 
-        // 3 strong speculative steps should quickly raise expected output past 4.5 tok/step.
+        // Even after a string of short/unfriendly warmup prompts drives the population prior
+        // to zero, a fresh request still starts at the optimistic probe floor so speculation
+        // is never permanently starved.
+        for _ in 0..16 {
+            for d in 0..7 {
+                pop.observe(d, 0.0);
+            }
+        }
+        assert!(pop.survival_at(0) < 0.1);
+        let floored_exp = AcceptanceProfile::from_population(&pop).expected_output(8, 1.0, 8);
+        assert!((floored_exp - expected_floor).abs() < 1e-9);
+
+        // Reset to fresh population prior and verify 3 strong speculative steps quickly raise
+        // expected output past 5.0 tok/step.
+        let mut pop = PopulationPrior::new();
         for _ in 0..3 {
             for d in 0..7 {
                 pop.observe(d, 1.0);

@@ -17,7 +17,8 @@ use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use superalloy_forge::frontend::{
-    ChatMessage, ChatTemplate, CompiledGrammar, NativeTokenizer, StopConfig, StreamingOutputParser,
+    ChatMessage, ChatTemplate, CompiledGrammar, NativeTokenizer, OutputStart, StopConfig,
+    StreamingOutputParser,
 };
 use superalloy_forge::program_format::{
     PipelineSpec, SerializedProgram, SerializedProgramBundle, SymbolicArg, SymbolicOp,
@@ -886,8 +887,24 @@ fn executor_pipelining_rules_and_abi6_validation() {
         .max_inflight(),
         1
     );
+    assert_eq!(
+        PipeliningContext {
+            program_kind: Some(ProgramKind::Prefill),
+            ..Default::default()
+        }
+        .max_inflight(),
+        1
+    );
+    assert_eq!(
+        PipeliningContext {
+            program_kind: Some(ProgramKind::Prefill),
+            is_phase_transition: true,
+            ..Default::default()
+        }
+        .max_inflight(),
+        1
+    );
     for kind in [
-        ProgramKind::Prefill,
         ProgramKind::TerminalPrefill,
         ProgramKind::Mixed,
         ProgramKind::Resume,
@@ -1110,6 +1127,7 @@ fn scheduler_median9_ledgers_speculation_preemption_and_temper_integration() {
         .enqueue_request(SchedulerRequest {
             id: 1,
             prompt_tokens: vec![1; 256],
+            message_cuts: Vec::new(),
             max_output_tokens: 16,
             seed: 1,
             sampling: None,
@@ -1123,6 +1141,7 @@ fn scheduler_median9_ledgers_speculation_preemption_and_temper_integration() {
         .enqueue_request(SchedulerRequest {
             id: 2,
             prompt_tokens: vec![2; 256],
+            message_cuts: Vec::new(),
             max_output_tokens: 16,
             seed: 2,
             sampling: None,
@@ -1136,6 +1155,7 @@ fn scheduler_median9_ledgers_speculation_preemption_and_temper_integration() {
         .enqueue_request(SchedulerRequest {
             id: 3,
             prompt_tokens: vec![3; 32],
+            message_cuts: Vec::new(),
             max_output_tokens: 16,
             seed: 3,
             sampling: None,
@@ -1179,7 +1199,13 @@ fn frontend_utf8_retraction_free_streaming_reasoning_tools_stops_and_grammar() {
     // split `<tool_call>` JSON envelope, and a string stop `"STOP_HERE"`!
     let full = "<think>plan 🦀</think>Hi 你好!<tool_call>{\"name\":\"calc\",\"arguments\":{\"x\":7}}</tool_call>tailSTOP_HEREignored";
     let stops = StopConfig::new(vec![], vec!["STOP_HERE".to_string()]).unwrap();
-    let mut parser = StreamingOutputParser::from_contract(Some(&fc), false, stops);
+    let mut parser = StreamingOutputParser::from_contract(
+        Some(&fc),
+        false,
+        stops,
+        OutputStart::Content,
+        None,
+    );
 
     let mut content = String::new();
     let mut reasoning = String::new();
@@ -1255,6 +1281,7 @@ fn frontend_utf8_retraction_free_streaming_reasoning_tools_stops_and_grammar() {
                 ChatMessage {
                     role: "system".into(),
                     content: "sys".into(),
+                    reasoning_content: None,
                     name: None,
                     tool_call_id: None,
                     tool_calls: None,
@@ -1262,6 +1289,7 @@ fn frontend_utf8_retraction_free_streaming_reasoning_tools_stops_and_grammar() {
                 ChatMessage {
                     role: "user".into(),
                     content: "hi".into(),
+                    reasoning_content: None,
                     name: None,
                     tool_call_id: None,
                     tool_calls: None,
@@ -2850,6 +2878,834 @@ async fn tier1_served_model_name_verify_weights_and_kv_limit_e2e() {
         .await
         .unwrap();
     assert_eq!(r_bad.status(), StatusCode::BAD_REQUEST);
+
+    engine.shutdown_drain();
+}
+
+const PREFIX_CACHE_AND_THINK_MSL: &str = r#"
+#include <metal_stdlib>
+using namespace metal;
+
+// Non-terminal Prefill step: writes a deterministic marker into ContinuationPool[slot]
+// and emits a valid Running ABI 6 completion record with 0 emitted tokens.
+kernel void prefill_stamp_step(
+    device const int* frame_index_buf [[buffer(0)]],
+    device const long* submission_seq_buf [[buffer(1)]],
+    device const int* request_slots [[buffer(2)]],
+    device const long* request_gens [[buffer(3)]],
+    device long* completion_records [[buffer(4)]],
+    device uint* continuation_pool [[buffer(5)]],
+    uint tid [[thread_position_in_grid]])
+{
+    const uint C = 4u;
+    const uint T = 8u;
+    const uint STRIDE = 16u + T;
+    const uint ROW_WORDS = 256u; // 1024 B / 4 B
+    if (tid >= C) return;
+
+    int frame = frame_index_buf[0] & 1;
+    long seq = submission_seq_buf[0];
+    int slot = request_slots[tid];
+    long gen = request_gens[tid];
+
+    uint base = (uint(frame) * C + tid) * STRIDE;
+    for (uint i = 0; i < STRIDE; ++i) {
+        completion_records[base + i] = 0;
+    }
+    if (slot <= 0) {
+        completion_records[base + 5] = 0; // Inactive
+        completion_records[base + 12] = -1;
+        completion_records[base + 13] = -1;
+        return;
+    }
+
+    // Stamp ContinuationPool[slot] with 0xC0FFEE42 so UMA snapshot -> restore can be verified!
+    continuation_pool[uint(slot) * ROW_WORDS] = 0xC0FFEE42u;
+
+    completion_records[base + 0] = gen;
+    completion_records[base + 1] = seq;
+    completion_records[base + 2] = 64;
+    completion_records[base + 3] = 0;
+    completion_records[base + 4] = 0;
+    completion_records[base + 5] = 1; // Running
+    completion_records[base + 8] = 0; // emitted_count = 0 for non-terminal Prefill
+    completion_records[base + 12] = -1;
+    completion_records[base + 13] = -1;
+    completion_records[base + 15] = 0;
+    for (uint k = 0; k < T; ++k) {
+        completion_records[base + 16 + k] = -1;
+    }
+}
+
+// TerminalPrefill / Decode step: verifies ContinuationPool[slot] has the 0xC0FFEE42 stamp
+// (written by Prefill on Turn 1, and restored via UMA copy_state_row on Turn 2+!). If missing,
+// returns status=Error (poisoning the test immediately so silent UMA restore failure is impossible).
+kernel void verify_stamp_emit_step(
+    device const uint* token_script [[buffer(0)]],
+    device const int* frame_index_buf [[buffer(1)]],
+    device const long* submission_seq_buf [[buffer(2)]],
+    device const int* request_slots [[buffer(3)]],
+    device const long* request_gens [[buffer(4)]],
+    device long* completion_records [[buffer(5)]],
+    device ulong* step_counters [[buffer(6)]],
+    device uint* continuation_pool [[buffer(7)]],
+    uint tid [[thread_position_in_grid]])
+{
+    const uint C = 4u;
+    const uint T = 8u;
+    const uint STRIDE = 16u + T;
+    const uint ROW_WORDS = 256u;
+    if (tid >= C) return;
+
+    int frame = frame_index_buf[0] & 1;
+    long seq = submission_seq_buf[0];
+    int slot = request_slots[tid];
+    long gen = request_gens[tid];
+
+    uint base = (uint(frame) * C + tid) * STRIDE;
+    for (uint i = 0; i < STRIDE; ++i) {
+        completion_records[base + i] = 0;
+    }
+    if (slot <= 0) {
+        completion_records[base + 5] = 0;
+        completion_records[base + 12] = -1;
+        completion_records[base + 13] = -1;
+        return;
+    }
+
+    uint stamp = continuation_pool[uint(slot) * ROW_WORDS];
+    if (stamp != 0xC0FFEE42u) {
+        completion_records[base + 0] = gen;
+        completion_records[base + 1] = seq;
+        completion_records[base + 5] = 4; // CompletionStatus::Error!
+        completion_records[base + 6] = 99;
+        completion_records[base + 12] = -1;
+        completion_records[base + 13] = -1;
+        return;
+    }
+
+    uint script_len = token_script[0];
+    ulong counter = step_counters[tid];
+    if (step_counters[C + tid] != ulong(gen)) {
+        counter = 0;
+        step_counters[C + tid] = ulong(gen);
+    }
+    uint tok_idx = uint(counter % max(script_len, 1u));
+    uint tok = token_script[1u + tok_idx];
+    counter += 1;
+    step_counters[tid] = counter;
+
+    long status = (counter >= ulong(script_len)) ? 2 : 1;
+    completion_records[base + 0] = gen;
+    completion_records[base + 1] = seq;
+    completion_records[base + 2] = long(counter);
+    completion_records[base + 3] = long(counter);
+    completion_records[base + 4] = long(tok);
+    completion_records[base + 5] = status;
+    completion_records[base + 8] = 1;
+    completion_records[base + 12] = -1;
+    completion_records[base + 13] = -1;
+    completion_records[base + 15] = 1;
+    completion_records[base + 16] = long(tok);
+    for (uint k = 1; k < T; ++k) {
+        completion_records[base + 16 + k] = -1;
+    }
+}
+"#;
+
+#[tokio::test]
+async fn e2e_metal4_prompt_opened_think_and_multiturn_prefix_cache_hit() {
+    let dir = temp_dir("prefix_cache_think_e2e");
+    let _cleanup = TempCleanup(dir.clone());
+
+    // Script simulates tagged-reasoning output when `<think>` was already opened in the prompt:
+    // generates reasoning text, then `</think>\n`, then clean content!
+    let script_bytes = b"step 1: add 2+2</think>\nThe answer is 4.";
+
+    let dev = Device::open(0).expect("Metal 4 device required on M5 Pro");
+    let comp = dev.create_compiler(true).expect("create compiler");
+    let lib = comp
+        .compile_library(PREFIX_CACHE_AND_THINK_MSL, None)
+        .expect("compile prefix cache MSL");
+    let _p0 = comp
+        .build_pipeline(&lib, "prefill_stamp_step", "prefill_stamp_step", 0, false)
+        .expect("build prefill_stamp_step");
+    let _p1 = comp
+        .build_pipeline(
+            &lib,
+            "verify_stamp_emit_step",
+            "verify_stamp_emit_step",
+            0,
+            false,
+        )
+        .expect("build verify_stamp_emit_step");
+    let archive_tmp = dir.join("prefix_cache.mtl4archive");
+    comp.flush_archive(&archive_tmp).expect("flush archive");
+    let archive_bytes = fs::read(&archive_tmp).expect("read archive");
+
+    let mut weight_buf = vec![0u8; 16_384];
+    weight_buf[0..4].copy_from_slice(&(script_bytes.len() as u32).to_le_bytes());
+    for (i, &b) in script_bytes.iter().enumerate() {
+        let off = 4 + i * 4;
+        weight_buf[off..off + 4].copy_from_slice(&u32::from(b).to_le_bytes());
+    }
+    let weight_id = sha256_bytes(&weight_buf);
+    let enc_archive =
+        encode_executable(1, ExecutableKind::Mtl4Archive, &archive_bytes).expect("encode archive");
+
+    let prefill_op = SymbolicOp::ComputeDispatch {
+        pipeline_idx: 0,
+        grid: [1, 1, 1],
+        tg: [4, 1, 1],
+        tg_mem_bytes: 0,
+        barrier_before: 0,
+        bindings: vec![
+            SymbolicArg::BufferOffset { slot: 0, allocation_id: 2, byte_offset: 0 },
+            SymbolicArg::BufferOffset { slot: 1, allocation_id: 3, byte_offset: 0 },
+            SymbolicArg::BufferOffset { slot: 2, allocation_id: 4, byte_offset: 0 },
+            SymbolicArg::BufferOffset { slot: 3, allocation_id: 5, byte_offset: 0 },
+            SymbolicArg::BufferOffset { slot: 4, allocation_id: 6, byte_offset: 0 },
+            SymbolicArg::BufferOffset { slot: 5, allocation_id: 9, byte_offset: 0 },
+        ],
+    };
+    let emit_op = SymbolicOp::ComputeDispatch {
+        pipeline_idx: 1,
+        grid: [1, 1, 1],
+        tg: [4, 1, 1],
+        tg_mem_bytes: 0,
+        barrier_before: 0,
+        bindings: vec![
+            SymbolicArg::BufferOffset { slot: 0, allocation_id: 1, byte_offset: 0 },
+            SymbolicArg::BufferOffset { slot: 1, allocation_id: 2, byte_offset: 0 },
+            SymbolicArg::BufferOffset { slot: 2, allocation_id: 3, byte_offset: 0 },
+            SymbolicArg::BufferOffset { slot: 3, allocation_id: 4, byte_offset: 0 },
+            SymbolicArg::BufferOffset { slot: 4, allocation_id: 5, byte_offset: 0 },
+            SymbolicArg::BufferOffset { slot: 5, allocation_id: 6, byte_offset: 0 },
+            SymbolicArg::BufferOffset { slot: 6, allocation_id: 8, byte_offset: 0 },
+            SymbolicArg::BufferOffset { slot: 7, allocation_id: 9, byte_offset: 0 },
+        ],
+    };
+
+    let bundle = SerializedProgramBundle {
+        version: PROGRAM_BUNDLE_VERSION,
+        pipelines: vec![
+            PipelineSpec {
+                fn_name: "prefill_stamp_step".to_string(),
+                archive_label: "prefill_stamp_step".to_string(),
+                req_threads_x: 0,
+                support_icb: false,
+            },
+            PipelineSpec {
+                fn_name: "verify_stamp_emit_step".to_string(),
+                archive_label: "verify_stamp_emit_step".to_string(),
+                req_threads_x: 0,
+                support_icb: false,
+            },
+        ],
+        programs: vec![
+            SerializedProgram {
+                name: "prefill_64".to_string(),
+                ops: vec![prefill_op],
+            },
+            SerializedProgram {
+                name: "terminal_prefill_256".to_string(),
+                ops: vec![emit_op.clone()],
+            },
+            SerializedProgram {
+                name: "decode_b1".to_string(),
+                ops: vec![emit_op],
+            },
+        ],
+    };
+    let bundle_bytes = bundle.to_bytes().expect("serialize bundle");
+    let enc_prog =
+        encode_executable(2, ExecutableKind::Program, &bundle_bytes).expect("encode program");
+
+    let common_inputs = vec![
+        ValueBinding {
+            allocation_id: 2,
+            byte_offset: 0,
+            source: ValueSource::FrameIndex as i32,
+            indexing: InputIndexing::Scalar as i32,
+            value_offset: 0,
+            padding: 0,
+            core_parameter_index: 0,
+        },
+        ValueBinding {
+            allocation_id: 3,
+            byte_offset: 0,
+            source: ValueSource::SubmissionSequence as i32,
+            indexing: InputIndexing::Scalar as i32,
+            value_offset: 0,
+            padding: 0,
+            core_parameter_index: 0,
+        },
+        ValueBinding {
+            allocation_id: 4,
+            byte_offset: 0,
+            source: ValueSource::RequestSlot as i32,
+            indexing: InputIndexing::ActiveRow as i32,
+            value_offset: 0,
+            padding: 0,
+            core_parameter_index: 0,
+        },
+        ValueBinding {
+            allocation_id: 5,
+            byte_offset: 0,
+            source: ValueSource::RequestGeneration as i32,
+            indexing: InputIndexing::ActiveRow as i32,
+            value_offset: 0,
+            padding: 0,
+            core_parameter_index: 0,
+        },
+    ];
+
+    let serving = ServingContract {
+        model_id: "org/tagged-prefix-think-e2e".to_string(),
+        identity: "tagged-prefix-think-e2e-v1".to_string(),
+        execution_abi: 6,
+        model_contract_version: 3,
+        payload_format_version: SUPPORTED_PAYLOAD_FORMAT_VERSION,
+        vocab: Some(VocabContract {
+            vocabulary: 512,
+            input_vocabulary: 512,
+            eos_token_ids: vec![256],
+            rejected_tokens: vec![],
+        }),
+        sampling_defaults: Some(DefaultSamplingParameters {
+            seed: Some(42),
+            temperature: 0.7,
+            top_k: 40,
+            top_p: 0.95,
+            min_p: 0.0,
+            repetition_penalty: 1.0,
+            presence_penalty: 0.0,
+            frequency_penalty: 0.0,
+            ranges: Some(SamplingRanges {
+                temperature: Some(SamplingFloatRange { min: Some(0.01), max: Some(2.0) }),
+                top_k: Some(SamplingIntRange { min: Some(0), max: Some(512) }),
+                top_p: Some(SamplingFloatRange { min: Some(0.01), max: Some(1.0) }),
+                min_p: Some(SamplingFloatRange { min: Some(0.0), max: Some(1.0) }),
+                repetition_penalty: Some(SamplingFloatRange { min: Some(0.5), max: Some(2.0) }),
+                presence_penalty: Some(SamplingFloatRange { min: Some(-2.0), max: Some(2.0) }),
+                frequency_penalty: Some(SamplingFloatRange { min: Some(-2.0), max: Some(2.0) }),
+            }),
+        }),
+        vision: Some(VisionCapacity::text_only()),
+        frontend: Some(FrontendContract {
+            tools: Some(ToolParser {
+                kind: ToolParserKind::XmlFunctionCall as i32,
+                wrapping_newlines: 1,
+                tag_separator: "\n".to_string(),
+            }),
+            reasoning: Some(ReasoningParser {
+                kind: ReasoningParserKind::ThinkTags as i32,
+                open: "<think>".to_string(),
+                close: "</think>".to_string(),
+                wrapping_newlines: 1,
+                terminal_markers: vec![],
+            }),
+            image_preprocessor: None,
+            image_layout: None,
+            position_dimensions: 1,
+            assistant_marker: "<|im_start|>assistant\n".to_string(),
+            message_end_markers: vec!["<|im_end|>".to_string()],
+        }),
+        cache_geometry: Some(CacheGeometry {
+            page_tokens: 64,
+            planes: vec![
+                PagePlane { name: "kv.L0.k".to_string(), unit_bytes: 4096 },
+                PagePlane { name: "kv.L0.v".to_string(), unit_bytes: 4096 },
+            ],
+            row_plane_name: "state.continuation_pool".to_string(),
+            row_bytes: 1024,
+        }),
+        continuation: Some(ContinuationLayout {
+            row_bytes: 1024,
+            regions: vec![StateRegion {
+                name: "stamp".to_string(),
+                offset_bytes: 0,
+                size_bytes: 1024,
+            }],
+            state_rows_per_request: 1,
+        }),
+        max_active: 4,
+        max_sequence_tokens: 4096,
+        prefill_chunk_size: 64,
+        page_tokens: 64,
+        completion_token_capacity: 8,
+        reserve_bytes: Some(0),
+        embedding_tables: vec![],
+        graphs: vec![
+            GraphContract {
+                name: "prefill_64".to_string(),
+                kind: ProgramKind::Prefill as i32,
+                batch_capacity: 1,
+                token_capacity: 64,
+                prefill_capacity: 64,
+                draft_tokens: None,
+                verify_tokens: None,
+                packed_token_capacity: 64,
+                state_rows_per_request: 1,
+                inputs: common_inputs.clone(),
+                state: vec![],
+                draft_cursor: None,
+                embedding_tables: vec![],
+                tuned_bindings: vec![],
+                arg_bindings: vec![],
+            },
+            GraphContract {
+                name: "terminal_prefill_256".to_string(),
+                kind: ProgramKind::TerminalPrefill as i32,
+                batch_capacity: 1,
+                token_capacity: 256,
+                prefill_capacity: 256,
+                draft_tokens: None,
+                verify_tokens: None,
+                packed_token_capacity: 256,
+                state_rows_per_request: 1,
+                inputs: common_inputs.clone(),
+                state: vec![],
+                draft_cursor: None,
+                embedding_tables: vec![],
+                tuned_bindings: vec![],
+                arg_bindings: vec![],
+            },
+            GraphContract {
+                name: "decode_b1".to_string(),
+                kind: ProgramKind::Decode as i32,
+                batch_capacity: 1,
+                token_capacity: 1,
+                prefill_capacity: 0,
+                draft_tokens: None,
+                verify_tokens: None,
+                packed_token_capacity: 1,
+                state_rows_per_request: 1,
+                inputs: common_inputs,
+                state: vec![],
+                draft_cursor: None,
+                embedding_tables: vec![],
+                tuned_bindings: vec![],
+                arg_bindings: vec![],
+            },
+        ],
+        startup_tuning: vec![],
+        tensors: vec![],
+        core_parameters: vec![],
+        speculative: None,
+    };
+
+    let allocations = vec![
+        Allocation {
+            id: 1,
+            name: "weights.token_script".to_string(),
+            storage_class: StorageClass::PersistentWeights as i32,
+            nbytes: weight_buf.len() as u64,
+            alignment: 16_384,
+            sizing: None,
+            relocations: vec![],
+        },
+        Allocation {
+            id: 2,
+            name: ALLOC_FRAME_INDEX.to_string(),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 256,
+            alignment: 256,
+            sizing: None,
+            relocations: vec![],
+        },
+        Allocation {
+            id: 3,
+            name: ALLOC_SUBMISSION_SEQUENCE.to_string(),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 256,
+            alignment: 256,
+            sizing: None,
+            relocations: vec![],
+        },
+        Allocation {
+            id: 4,
+            name: "inputs.request_slots".to_string(),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 256,
+            alignment: 256,
+            sizing: None,
+            relocations: vec![],
+        },
+        Allocation {
+            id: 5,
+            name: "inputs.request_gens".to_string(),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 256,
+            alignment: 256,
+            sizing: None,
+            relocations: vec![],
+        },
+        Allocation {
+            id: 6,
+            name: ALLOC_COMPLETION_RECORDS.to_string(),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 4096,
+            alignment: 256,
+            sizing: None,
+            relocations: vec![],
+        },
+        Allocation {
+            id: 8,
+            name: "state.step_counters".to_string(),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 1024,
+            alignment: 256,
+            sizing: None,
+            relocations: vec![],
+        },
+        Allocation {
+            id: 9,
+            name: "state.continuation_pool".to_string(),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 0,
+            alignment: 256,
+            sizing: Some(DynamicSizing {
+                group: DynamicCapacityGroup::StateRows as i32,
+                unit_bytes: 1024,
+                maximum: 32,
+            }),
+            relocations: vec![],
+        },
+        Allocation {
+            id: 10,
+            name: "kv.L0.k".to_string(),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 0,
+            alignment: 4096,
+            sizing: Some(DynamicSizing {
+                group: DynamicCapacityGroup::KvPages as i32,
+                unit_bytes: 4096,
+                maximum: 64,
+            }),
+            relocations: vec![],
+        },
+        Allocation {
+            id: 11,
+            name: "kv.L0.v".to_string(),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 0,
+            alignment: 4096,
+            sizing: Some(DynamicSizing {
+                group: DynamicCapacityGroup::KvPages as i32,
+                unit_bytes: 4096,
+                maximum: 64,
+            }),
+            relocations: vec![],
+        },
+    ];
+
+    let rank_body = RankBody {
+        rank: 0,
+        deployment_id: "m5pro-prefix-cache-e2e".to_string(),
+        allocations,
+        initializers: vec![Initializer {
+            allocation_id: 1,
+            destination_offset: 0,
+            source: Some(PayloadUse {
+                slice: Some(PayloadSlice {
+                    payload_id: weight_id.to_vec(),
+                    offset: 0,
+                    nbytes: weight_buf.len() as u64,
+                }),
+                role: PayloadRole::Weights as i32,
+            }),
+        }],
+        resources: vec![enc_archive.resource, enc_prog.resource],
+        payloads: vec![
+            PayloadDescriptor { id: weight_id.to_vec(), nbytes: weight_buf.len() as u64 },
+            PayloadDescriptor {
+                id: enc_archive.payload_id.to_vec(),
+                nbytes: enc_archive.compressed_bytes.len() as u64,
+            },
+            PayloadDescriptor {
+                id: enc_prog.payload_id.to_vec(),
+                nbytes: enc_prog.compressed_bytes.len() as u64,
+            },
+        ],
+    };
+
+    let dep_body = DeploymentBody {
+        deployment_id: "m5pro-prefix-cache-e2e".to_string(),
+        tensor_parallel: 1,
+        contract: Some(serving),
+        payloads: vec![],
+        ranks: vec![],
+    };
+    let core_body = CoreBody {
+        format_version: SUPPORTED_PAYLOAD_FORMAT_VERSION,
+        core_id: vec![0x66; 32],
+        model_identity: "tagged-prefix-think-e2e-v1".to_string(),
+        hardware_identity: "apple10".to_string(),
+        publisher: Some(PublisherMetadata {
+            namespace: "org".to_string(),
+            official_source: "https://example.org/tagged-model".to_string(),
+            development: true,
+            license_name: "Apache-2.0".to_string(),
+            license_link: "https://apache.org/licenses/LICENSE-2.0".to_string(),
+            ranks: 1,
+        }),
+        assets: vec![],
+        payloads: vec![],
+        deployments: vec![],
+    };
+
+    let signing_key = SigningKey::from_bytes(&[0x55u8; 32]);
+    let protected = sign_protected_core(&signing_key, core_body, vec![(dep_body, vec![rank_body])])
+        .expect("sign core");
+    let ingot_path = dir.join("prefix_think.ingot");
+    write_packed_ingot(
+        &ingot_path,
+        &protected,
+        vec!["m5pro-prefix-cache-e2e".to_string()],
+        &[
+            NamedPayload {
+                payload_id: weight_id,
+                directory_rel_path: String::new(),
+                packed_tensor_name: "weights.token_script".to_string(),
+                bytes: &weight_buf,
+            },
+            NamedPayload {
+                payload_id: enc_archive.payload_id,
+                directory_rel_path: String::new(),
+                packed_tensor_name: "exec.archive".to_string(),
+                bytes: &enc_archive.compressed_bytes,
+            },
+            NamedPayload {
+                payload_id: enc_prog.payload_id,
+                directory_rel_path: String::new(),
+                packed_tensor_name: "exec.program".to_string(),
+                bytes: &enc_prog.compressed_bytes,
+            },
+        ],
+    )
+    .expect("write ingot");
+
+    let mut trust = PublisherTrustStore::new();
+    trust
+        .add_profile(PublisherProfile {
+            name: "Local Test".to_string(),
+            namespace: "org".to_string(),
+            public_key: signing_key.verifying_key().to_bytes(),
+            development: true,
+        })
+        .expect("add profile");
+    let verified = VerifiedCore::open(&ingot_path, &trust).expect("verify ingot");
+    let authorized = verified.authorize("org", true).expect("authorize ingot");
+    let model = NativeModel::load(
+        &authorized,
+        ModelLoadConfig {
+            cache_dir: dir.join("cache"),
+            kv_pages_override: Some(32),
+            state_rows_override: Some(16),
+            min_cached_tokens_per_active: 64,
+            ..Default::default()
+        },
+    )
+    .expect("load model");
+    assert!(!model.has_unpaged_local_kv());
+
+    // ChatML-style chat template that appends `<think>\n` at the end of the prompt when
+    // `enable_thinking` is not false, and renders prior `reasoning_content` verbatim!
+    let tmpl = ChatTemplate::new(
+        r#"{%- for m in messages -%}
+<|im_start|>{{ m.role }}
+{%- if m.role == "assistant" and m.reasoning_content %}
+<think>
+{{ m.reasoning_content }}
+</think>
+{% endif %}{{ m.content }}<|im_end|>
+{% endfor -%}
+{%- if add_generation_prompt -%}<|im_start|>assistant
+{% if enable_thinking is defined and not enable_thinking %}<think>
+
+</think>
+
+{% else %}<think>
+{% endif %}{%- endif -%}"#
+            .to_string(),
+    )
+    .expect("compile tagged template");
+    let tok = NativeTokenizer::byte_fallback(512, vec![256]);
+
+    let engine = EngineHandle::start(model, tok, tmpl, None, EngineConfig::default())
+        .expect("start engine");
+    let app = build_router(engine.clone());
+
+    let long_sys = "You are a careful mathematical assistant who explains every step clearly and verifies arithmetic.";
+
+    // Turn 1 (JSON): cold prefill > 64 tokens -> pauses at page boundary, snapshots slot -> snap,
+    // emits prompt-opened `<think>` reasoning into `reasoning_content` with zero `</think>` leak!
+    let r1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "messages": [
+                            {"role": "system", "content": long_sys},
+                            {"role": "user", "content": "What is 2+2?"}
+                        ],
+                        "max_tokens": 64
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), StatusCode::OK);
+    let j1: Value = serde_json::from_slice(&r1.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(j1["choices"][0]["message"]["reasoning_content"], "step 1: add 2+2");
+    assert_eq!(j1["choices"][0]["message"]["content"], "The answer is 4.");
+    assert!(!j1["choices"][0]["message"]["content"].as_str().unwrap().contains("</think>"));
+    assert_eq!(j1["usage"]["prompt_tokens_details"]["cached_tokens"], 0);
+
+    // Turn 2 (JSON): shares Turn 1's 128-token system prefix on a FRESH slot (`slot = 2`, whose
+    // ContinuationPool row starts all-zero!), with `< 64` uncached tail tokens so `prefill_64`
+    // does NOT run at all! `verify_stamp_emit_step` ONLY succeeds if Turn 1 snapshotted
+    // `slot 1 -> snap` AND Turn 2 restored `snap -> slot 2` via UMA `copy_state_row`!
+    let r2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "messages": [
+                            {"role": "system", "content": long_sys},
+                            {"role": "user", "content": "3+3?"}
+                        ],
+                        "max_tokens": 64
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let s2 = r2.status();
+    let b2 = r2.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(s2, StatusCode::OK, "Turn 2 failed: {}", String::from_utf8_lossy(&b2));
+    let j2: Value = serde_json::from_slice(&b2).unwrap();
+    assert_eq!(j2["choices"][0]["message"]["reasoning_content"], "step 1: add 2+2");
+    assert_eq!(j2["choices"][0]["message"]["content"], "The answer is 4.");
+    let cached2 = j2["usage"]["prompt_tokens_details"]["cached_tokens"]
+        .as_u64()
+        .expect("cached_tokens present");
+    assert!(cached2 >= 64, "Turn 2 expected cached_tokens >= 64, got {cached2}");
+
+    // Turn 3 (SSE): verifies streaming `reasoning_content` + clean `content` + SSE `cached_tokens`!
+    let r3 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "messages": [
+                            {"role": "system", "content": long_sys},
+                            {"role": "user", "content": "What is 2+2?"},
+                            {
+                                "role": "assistant",
+                                "reasoning_content": "step 1: add 2+2",
+                                "content": "The answer is 4."
+                            },
+                            {"role": "user", "content": "And 4+4?"}
+                        ],
+                        "stream": true,
+                        "max_tokens": 64
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r3.status(), StatusCode::OK);
+    let sse_text = String::from_utf8(r3.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    let mut sse_reasoning = String::new();
+    let mut sse_content = String::new();
+    let mut sse_cached = 0u64;
+    for line in sse_text.lines() {
+        if let Some(payload) = line.strip_prefix("data: ") {
+            if payload == "[DONE]" {
+                continue;
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(payload) {
+                if let Some(r) = v["choices"][0]["delta"]["reasoning_content"].as_str() {
+                    sse_reasoning.push_str(r);
+                }
+                if let Some(c) = v["choices"][0]["delta"]["content"].as_str() {
+                    sse_content.push_str(c);
+                }
+                if let Some(ct) = v["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64() {
+                    sse_cached = ct;
+                }
+            }
+        }
+    }
+    assert_eq!(sse_reasoning, "step 1: add 2+2");
+    assert_eq!(sse_content, "The answer is 4.");
+    assert!(sse_cached >= 64, "SSE Turn 3 expected cached_tokens >= 64, got {sse_cached}");
+
+    // Turn 4 (/v1/messages JSON): verifies Anthropic `thinking` block + `cache_read_input_tokens`!
+    let r4 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/messages")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "system": long_sys,
+                        "messages": [{"role": "user", "content": "What is 2+2? And 5+5?"}],
+                        "max_tokens": 64
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r4.status(), StatusCode::OK);
+    let j4: Value = serde_json::from_slice(&r4.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(j4["content"][0]["type"], "thinking");
+    assert_eq!(j4["content"][0]["thinking"], "step 1: add 2+2");
+    assert_eq!(j4["content"][1]["type"], "text");
+    assert_eq!(j4["content"][1]["text"], "The answer is 4.");
+    assert!(
+        j4["usage"]["cache_read_input_tokens"].as_u64().unwrap_or(0) >= 64,
+        "expected cache_read_input_tokens >= 64: {j4}"
+    );
+
+    // Check Prometheus `/metrics` reports `superalloy_prefix_hits_total >= 3`!
+    let rm = app
+        .clone()
+        .oneshot(Request::builder().uri("/metrics").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(rm.status(), StatusCode::OK);
+    let mtext = String::from_utf8(rm.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    let hits: u64 = mtext
+        .lines()
+        .find_map(|l| l.strip_prefix("superalloy_prefix_hits_total "))
+        .and_then(|v| v.trim().parse().ok())
+        .expect("superalloy_prefix_hits_total metric");
+    assert!(hits >= 3, "expected prefix_hits_total >= 3, got {hits}\n{mtext}");
 
     engine.shutdown_drain();
 }
