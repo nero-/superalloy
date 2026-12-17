@@ -15,17 +15,21 @@ pub mod signing;
 pub use cache::{CachedIngotEntry, VerifiedBlobCache, VERIFIED_MARKER_FILENAME};
 pub use contract::{
     cache_geometry_fingerprint, resolve_completion_token_capacity, validate_core_parameters,
-    validate_frontend_contract, validate_sampling_defaults, validate_vision_capacity,
-    PreparedContract, ResolvedSamplingRequest, DEFAULT_COMPLETION_TOKEN_CAPACITY,
-    MAX_MODEL_CONTRACT_VERSION, METAL_ARG_TABLE_MAX_SLOT, MIN_MODEL_CONTRACT_VERSION,
-    STATE_ALIGNMENT_BYTES, SUPPORTED_PAYLOAD_FORMAT_VERSION, TENSOR_STRIDE_ALIGN_BYTES,
+    validate_frontend_contract, validate_sampling_defaults, validate_speculative_contract,
+    validate_vision_capacity, PreparedContract, ResolvedSamplingRequest,
+    DEFAULT_COMPLETION_TOKEN_CAPACITY, MAX_MODEL_CONTRACT_VERSION, METAL_ARG_TABLE_MAX_SLOT,
+    MIN_MODEL_CONTRACT_VERSION, STATE_ALIGNMENT_BYTES, SUPPORTED_PAYLOAD_FORMAT_VERSION,
+    TENSOR_STRIDE_ALIGN_BYTES,
 };
 pub use error::IngotError;
 pub use executable::{
     encode_executable, verify_and_decode_executable, EncodedExecutable, EXECUTABLE_CHUNK_NBYTES,
     EXECUTABLE_MAX_WINDOW_LOG, MAX_EXECUTABLE_NBYTES,
 };
-pub use inspect::{build_inspect_report, inspect_json, DeploymentInspect, InspectReport, RankInspect};
+pub use inspect::{
+    build_inspect_report, inspect_json, DeploymentInspect, InspectReport, RankInspect,
+    SpeculativeInspect,
+};
 pub use safetensors::{
     materialize_allocation, write_aligned_safetensors, write_directory_ingot, write_packed_ingot,
     ContainerForm, IngotContainer, NamedPayload, SafetensorsFile, SafetensorsHeader, TensorEntry,
@@ -261,6 +265,7 @@ mod tests {
                 }),
             }],
             core_parameters: vec![],
+            speculative: None,
         }
     }
 
@@ -1061,5 +1066,108 @@ mod tests {
         assert!(legacy.core_parameters.is_empty());
         PreparedContract::from_serving_contract(legacy, sample_allocations(), vec![])
             .expect("legacy contract without core_parameters must pass");
+    }
+
+    #[test]
+    fn speculative_contract_validation_protobuf_and_inspect() {
+        use prost::Message;
+
+        // 1. Valid dflash2 with rotated ring verify (#120) and SSD PLE.
+        let mut s = sample_serving_contract();
+        s.speculative = Some(SpeculativeContract {
+            method: "dflash2".to_string(),
+            draft_tokens: 7,
+            ring_entries: 10,
+            target_layer_ids: vec![2, 10, 18, 26],
+            ple_storage: "ssd".to_string(),
+            valid_vocabulary: 32_000,
+        });
+        let prepared =
+            PreparedContract::from_serving_contract(s.clone(), sample_allocations(), vec![])
+                .expect("valid dflash2 contract must pass");
+        let encoded = prepared.serving.encode_to_vec();
+        let decoded = ServingContract::decode(encoded.as_slice()).expect("decode contract");
+        assert_eq!(decoded.speculative, s.speculative);
+
+        // 2. Valid mtp without ring verify and UMA PLE.
+        let mut s_mtp = sample_serving_contract();
+        s_mtp.speculative = Some(SpeculativeContract {
+            method: "mtp".to_string(),
+            draft_tokens: 3,
+            ring_entries: 0,
+            target_layer_ids: vec![31],
+            ple_storage: "uma".to_string(),
+            valid_vocabulary: 0,
+        });
+        PreparedContract::from_serving_contract(s_mtp, sample_allocations(), vec![])
+            .expect("valid mtp contract must pass");
+
+        // 3. Valid disabled ("none" and "").
+        for m in ["none", ""] {
+            let mut s_none = sample_serving_contract();
+            s_none.speculative = Some(SpeculativeContract {
+                method: m.to_string(),
+                draft_tokens: 0,
+                ring_entries: 0,
+                target_layer_ids: vec![],
+                ple_storage: "none".to_string(),
+                valid_vocabulary: 0,
+            });
+            PreparedContract::from_serving_contract(s_none, sample_allocations(), vec![])
+                .expect("disabled speculative contract must pass");
+        }
+
+        // 4. Invalid method rejected.
+        let mut bad_method = s.clone();
+        bad_method.speculative.as_mut().unwrap().method = "eagle".to_string();
+        assert!(
+            PreparedContract::from_serving_contract(bad_method, sample_allocations(), vec![])
+                .is_err()
+        );
+
+        // 5. Invalid ple_storage rejected.
+        let mut bad_ple = s.clone();
+        bad_ple.speculative.as_mut().unwrap().ple_storage = "ramdisk".to_string();
+        assert!(
+            PreparedContract::from_serving_contract(bad_ple, sample_allocations(), vec![])
+                .is_err()
+        );
+
+        // 6. Enabled with draft_tokens == 0 or > completion_token_capacity (8) rejected.
+        for bad_k in [0u32, 9u32] {
+            let mut bad = s.clone();
+            bad.speculative.as_mut().unwrap().draft_tokens = bad_k;
+            assert!(
+                PreparedContract::from_serving_contract(bad, sample_allocations(), vec![])
+                    .is_err()
+            );
+        }
+
+        // 7. ring_entries > 0 but < draft_tokens + 2 rejected.
+        let mut bad_ring = s.clone();
+        bad_ring.speculative.as_mut().unwrap().ring_entries = 8; // < 7 + 2 = 9
+        assert!(
+            PreparedContract::from_serving_contract(bad_ring, sample_allocations(), vec![])
+                .is_err()
+        );
+
+        // 8. valid_vocabulary > vocab.vocabulary rejected.
+        let mut bad_vocab = s.clone();
+        bad_vocab.speculative.as_mut().unwrap().valid_vocabulary = 99_999;
+        assert!(
+            PreparedContract::from_serving_contract(bad_vocab, sample_allocations(), vec![])
+                .is_err()
+        );
+
+        // 9. Inspect summary surfaces speculative fields accurately.
+        let insp = SpeculativeInspect::from_contract(s.speculative.as_ref());
+        assert_eq!(insp.method, "dflash2");
+        assert_eq!(insp.draft_tokens, 7);
+        assert_eq!(insp.ring_entries, 10);
+        assert_eq!(insp.ple_storage, "ssd");
+        assert_eq!(insp.valid_vocabulary, 32_000);
+        let default_insp = SpeculativeInspect::from_contract(None);
+        assert_eq!(default_insp.method, "none");
+        assert_eq!(default_insp.ple_storage, "none");
     }
 }

@@ -1,0 +1,50 @@
+{
+  "arm": "nvfp4",
+  "canonical_residency": {
+    "dflash2": {
+      "base_weights_gib": 18.183,
+      "continuation_pool_gib": 1.071,
+      "draft_weights_gib": 0.922,
+      "fits_m5pro_36gib": true,
+      "kv_cache_gib": 0.25,
+      "total_serving_gib": 20.707
+    },
+    "mtp": {
+      "base_weights_gib": 18.183,
+      "continuation_pool_gib": 0.965,
+      "draft_weights_gib": 0.592,
+      "fits_m5pro_36gib": true,
+      "kv_cache_gib": 0.312,
+      "total_serving_gib": 20.334
+    },
+    "none": {
+      "base_weights_gib": 18.183,
+      "continuation_pool_gib": 0.895,
+      "draft_weights_gib": 0.0,
+      "fits_m5pro_36gib": true,
+      "kv_cache_gib": 0.25,
+      "total_serving_gib": 19.609
+    }
+  },
+  "checkpoint_dir": "/Users/jg/.cache/superalloy/models/Inkling-2-Mini",
+  "draft_checkpoint_dir": null,
+  "draft_validated": false,
+  "export_seconds": 67.024,
+  "gates": {
+    "all_passed": true,
+    "checkpoint_validated": true,
+    "ingot_export_and_verify_pass": true,
+    "residency_le_36gib_pass": true,
+    "serve_smoke_pass": true
+  },
+  "ingot_path": "/Users/jg/.cache/superalloy/ingots/inkling2-mini-none",
+  "milestone": "M3-Rung3-Inkling2-Mini",
+  "mode": "real_checkpoint",
+  "schema_version": 1,
+  "serve_smoke": {
+    "executed": false,
+    "passed": true
+  },
+  "speculative_method": "none",
+  "timestamp_utc": "2026-12-17T02:15:10.032136+00:00"
+}

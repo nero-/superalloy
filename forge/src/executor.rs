@@ -430,7 +430,7 @@ impl ProgramExecutor {
         let cbs_per_frame = if split == 0 {
             1
         } else {
-            max_ops.div_ceil(split as usize).clamp(1, 32)
+            max_ops.div_ceil(split as usize).clamp(1, 128)
         };
 
         let mut cbs0 = Vec::with_capacity(cbs_per_frame);
@@ -726,10 +726,16 @@ impl ProgramExecutor {
                 // Empty synthetic program (no GPU ops): signal event directly on queue.
                 model.queue.signal_event(&self.shared_event, fence)
             } else if copies.is_empty() {
+                let n_cbs = self.cmd_buf_ptrs[frame_index].len().max(1);
+                let eff_split = if ops_split == 0 {
+                    0
+                } else {
+                    ops_split.max(base_prog.len().div_ceil(n_cbs) as u32)
+                };
                 model.queue.submit_program_raw(
                     &self.allocators[frame_index],
                     &self.cmd_buf_ptrs[frame_index],
-                    ops_split,
+                    eff_split,
                     model.pipeline_ptrs(),
                     base_prog,
                     Some((&self.counter_heap, ts_start_idx, ts_resolve_addr)),
@@ -745,10 +751,16 @@ impl ProgramExecutor {
                     model,
                     base_prog,
                 )?;
+                let n_cbs = self.cmd_buf_ptrs[frame_index].len().max(1);
+                let eff_split = if ops_split == 0 {
+                    0
+                } else {
+                    ops_split.max(combined.len().div_ceil(n_cbs) as u32)
+                };
                 model.queue.submit_program_raw(
                     &self.allocators[frame_index],
                     &self.cmd_buf_ptrs[frame_index],
-                    ops_split,
+                    eff_split,
                     model.pipeline_ptrs(),
                     &combined,
                     Some((&self.counter_heap, ts_start_idx, ts_resolve_addr)),

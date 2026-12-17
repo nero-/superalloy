@@ -8,6 +8,7 @@ pub mod executor;
 pub mod frontend;
 pub mod metrics;
 pub mod model;
+pub mod ple_store;
 pub mod program_format;
 pub mod runtime;
 pub mod scheduler;
@@ -19,10 +20,16 @@ pub use executor::{
     PipeliningContext, PoisonState, ProgramExecutor, COMPLETION_FRAMES, COMPLETION_HEADER_WORDS,
 };
 pub use frontend::{
-    ChatMessage, ChatTemplate, CompiledGrammar, MessageCut, NativeTokenizer, ParsedToolCall,
-    ParserDelta, RenderedPrompt, StopConfig, StreamingOutputParser,
+    apply_exif_orientation, decode_image_bytes, pack_image_data_uris, parse_image_data_uri,
+    parse_jpeg_exif_orientation, ChatMessage, ChatTemplate, CompiledGrammar, MessageCut,
+    NativeTokenizer, PackedVisionInput, ParsedToolCall, ParserDelta, RenderedPrompt, RgbImage,
+    StopConfig, StreamingOutputParser,
 };
 pub use metrics::ForgeMetrics;
+pub use ple_store::{
+    write_ple_shard, EmbeddingTableShard, EmbeddingTableStore, PleHeader, MAX_PLE_STAGING_BYTES,
+    PLE_ALIGNMENT_BYTES, PLE_MAGIC,
+};
 pub use model::{
     DynamicCacheSizing, LiveAllocation, ModelLoadConfig, NativeModel, PreparedProgram,
     TransportLayout, ALLOC_COMPLETION_RECORDS, ALLOC_FRAME_INDEX, ALLOC_SUBMISSION_SEQUENCE,

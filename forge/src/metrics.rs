@@ -13,8 +13,10 @@ pub struct ForgeMetrics {
     pub constrained_max_inflight: Arc<AtomicU64>,
     pub kv_pages_total: AtomicU64,
     pub kv_pages_used: AtomicU64,
+    pub kv_used_bytes: AtomicU64,
     pub prefix_hits_total: AtomicU64,
     pub prefix_misses_total: AtomicU64,
+    pub prefix_cache_reused_tokens_total: AtomicU64,
     pub temper_restores_total: AtomicU64,
     pub temper_spills_total: AtomicU64,
     pub preemptions_total: AtomicU64,
@@ -24,6 +26,11 @@ pub struct ForgeMetrics {
     pub requests_failed_total: AtomicU64,
     pub tokens_prompt_total: AtomicU64,
     pub tokens_generated_total: AtomicU64,
+    pub prefill_tokens_total: AtomicU64,
+    pub decode_tokens_total: AtomicU64,
+    pub speculative_steps_total: AtomicU64,
+    pub speculative_drafted_tokens_total: AtomicU64,
+    pub speculative_accepted_tokens_total: AtomicU64,
     pub residency_allocated_bytes: AtomicU64,
     pub sched_exec_ordinary_total: AtomicU64,
     pub sched_exec_discovery_total: AtomicU64,
@@ -45,8 +52,10 @@ impl ForgeMetrics {
             constrained_max_inflight,
             kv_pages_total: AtomicU64::new(u64::from(kv_pages_total)),
             kv_pages_used: AtomicU64::new(0),
+            kv_used_bytes: AtomicU64::new(0),
             prefix_hits_total: AtomicU64::new(0),
             prefix_misses_total: AtomicU64::new(0),
+            prefix_cache_reused_tokens_total: AtomicU64::new(0),
             temper_restores_total: AtomicU64::new(0),
             temper_spills_total: AtomicU64::new(0),
             preemptions_total: AtomicU64::new(0),
@@ -56,6 +65,11 @@ impl ForgeMetrics {
             requests_failed_total: AtomicU64::new(0),
             tokens_prompt_total: AtomicU64::new(0),
             tokens_generated_total: AtomicU64::new(0),
+            prefill_tokens_total: AtomicU64::new(0),
+            decode_tokens_total: AtomicU64::new(0),
+            speculative_steps_total: AtomicU64::new(0),
+            speculative_drafted_tokens_total: AtomicU64::new(0),
+            speculative_accepted_tokens_total: AtomicU64::new(0),
             residency_allocated_bytes: AtomicU64::new(residency_allocated_bytes),
             sched_exec_ordinary_total: AtomicU64::new(0),
             sched_exec_discovery_total: AtomicU64::new(0),
@@ -77,10 +91,24 @@ impl ForgeMetrics {
             .store(u64::from(snap.kv_pages_total), Ordering::Relaxed);
         self.kv_pages_used
             .store(u64::from(snap.kv_pages_used), Ordering::Relaxed);
+        self.kv_used_bytes
+            .store(snap.kv_used_bytes, Ordering::Relaxed);
         self.prefix_hits_total
             .store(snap.prefix_hits_total, Ordering::Relaxed);
         self.prefix_misses_total
             .store(snap.prefix_misses_total, Ordering::Relaxed);
+        self.prefix_cache_reused_tokens_total
+            .store(snap.prefix_cache_reused_tokens_total, Ordering::Relaxed);
+        self.prefill_tokens_total
+            .store(snap.prefill_tokens_total, Ordering::Relaxed);
+        self.decode_tokens_total
+            .store(snap.decode_tokens_total, Ordering::Relaxed);
+        self.speculative_steps_total
+            .store(snap.speculative_steps_total, Ordering::Relaxed);
+        self.speculative_drafted_tokens_total
+            .store(snap.speculative_drafted_tokens_total, Ordering::Relaxed);
+        self.speculative_accepted_tokens_total
+            .store(snap.speculative_accepted_tokens_total, Ordering::Relaxed);
         self.temper_restores_total
             .store(snap.temper_restores_total, Ordering::Relaxed);
         self.temper_spills_total
@@ -121,6 +149,7 @@ impl ForgeMetrics {
     /// Format all cardinal-safe Prometheus metrics in exposition format 0.0.4.
     pub fn render_prometheus(&self, poison: &PoisonState) -> String {
         let poisoned_val = u64::from(poison.is_poisoned());
+        let active_reqs = self.requests_active.load(Ordering::Relaxed);
         format!(
             "# HELP superalloy_constrained_max_inflight Maximum in-flight frames observed during constrained execution (must be <= 1)\n\
              # TYPE superalloy_constrained_max_inflight gauge\n\
@@ -131,12 +160,18 @@ impl ForgeMetrics {
              # HELP superalloy_kv_pages_total Total dynamic KV pages in the pool\n\
              # TYPE superalloy_kv_pages_total gauge\n\
              superalloy_kv_pages_total {}\n\
+             # HELP superalloy_kv_used_bytes Currently allocated KV cache bytes\n\
+             # TYPE superalloy_kv_used_bytes gauge\n\
+             superalloy_kv_used_bytes {}\n\
              # HELP superalloy_prefix_hits_total Total prefix cache hits\n\
              # TYPE superalloy_prefix_hits_total counter\n\
              superalloy_prefix_hits_total {}\n\
              # HELP superalloy_prefix_misses_total Total prefix cache misses\n\
              # TYPE superalloy_prefix_misses_total counter\n\
              superalloy_prefix_misses_total {}\n\
+             # HELP superalloy_prefix_cache_reused_tokens_total Total prompt tokens satisfied from prefix cache\n\
+             # TYPE superalloy_prefix_cache_reused_tokens_total counter\n\
+             superalloy_prefix_cache_reused_tokens_total {}\n\
              # HELP superalloy_temper_restores_total Total NVMe temper prefix restores completed\n\
              # TYPE superalloy_temper_restores_total counter\n\
              superalloy_temper_restores_total {}\n\
@@ -146,6 +181,9 @@ impl ForgeMetrics {
              # HELP superalloy_executor_poisoned 1 if the GPU executor is permanently poisoned\n\
              # TYPE superalloy_executor_poisoned gauge\n\
              superalloy_executor_poisoned {}\n\
+             # HELP superalloy_active_requests Currently active resident requests\n\
+             # TYPE superalloy_active_requests gauge\n\
+             superalloy_active_requests {}\n\
              # HELP superalloy_requests_active Currently active resident requests\n\
              # TYPE superalloy_requests_active gauge\n\
              superalloy_requests_active {}\n\
@@ -164,6 +202,21 @@ impl ForgeMetrics {
              # HELP superalloy_tokens_generated_total Total output tokens generated\n\
              # TYPE superalloy_tokens_generated_total counter\n\
              superalloy_tokens_generated_total {}\n\
+             # HELP superalloy_prefill_tokens_total Total prefill prompt tokens executed on GPU\n\
+             # TYPE superalloy_prefill_tokens_total counter\n\
+             superalloy_prefill_tokens_total {}\n\
+             # HELP superalloy_decode_tokens_total Total decode and speculative output tokens emitted\n\
+             # TYPE superalloy_decode_tokens_total counter\n\
+             superalloy_decode_tokens_total {}\n\
+             # HELP superalloy_speculative_steps_total Total speculative verification steps executed\n\
+             # TYPE superalloy_speculative_steps_total counter\n\
+             superalloy_speculative_steps_total {}\n\
+             # HELP superalloy_speculative_drafted_tokens_total Total speculative draft tokens proposed\n\
+             # TYPE superalloy_speculative_drafted_tokens_total counter\n\
+             superalloy_speculative_drafted_tokens_total {}\n\
+             # HELP superalloy_speculative_accepted_tokens_total Total tokens accepted in speculative steps\n\
+             # TYPE superalloy_speculative_accepted_tokens_total counter\n\
+             superalloy_speculative_accepted_tokens_total {}\n\
              # HELP superalloy_residency_allocated_bytes Total bytes pinned in Metal 4 MTLResidencySet\n\
              # TYPE superalloy_residency_allocated_bytes gauge\n\
              superalloy_residency_allocated_bytes {}\n\
@@ -182,17 +235,25 @@ impl ForgeMetrics {
             self.constrained_max_inflight.load(Ordering::Acquire),
             self.kv_pages_used.load(Ordering::Relaxed),
             self.kv_pages_total.load(Ordering::Relaxed),
+            self.kv_used_bytes.load(Ordering::Relaxed),
             self.prefix_hits_total.load(Ordering::Relaxed),
             self.prefix_misses_total.load(Ordering::Relaxed),
+            self.prefix_cache_reused_tokens_total.load(Ordering::Relaxed),
             self.temper_restores_total.load(Ordering::Relaxed),
             self.temper_spills_total.load(Ordering::Relaxed),
             poisoned_val,
-            self.requests_active.load(Ordering::Relaxed),
+            active_reqs,
+            active_reqs,
             self.requests_queued.load(Ordering::Relaxed),
             self.requests_completed_total.load(Ordering::Relaxed),
             self.requests_failed_total.load(Ordering::Relaxed),
             self.tokens_prompt_total.load(Ordering::Relaxed),
             self.tokens_generated_total.load(Ordering::Relaxed),
+            self.prefill_tokens_total.load(Ordering::Relaxed),
+            self.decode_tokens_total.load(Ordering::Relaxed),
+            self.speculative_steps_total.load(Ordering::Relaxed),
+            self.speculative_drafted_tokens_total.load(Ordering::Relaxed),
+            self.speculative_accepted_tokens_total.load(Ordering::Relaxed),
             self.residency_allocated_bytes.load(Ordering::Relaxed),
             self.sched_exec_ordinary_total.load(Ordering::Relaxed),
             self.sched_exec_discovery_total.load(Ordering::Relaxed),

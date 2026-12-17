@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::contract::{cache_geometry_fingerprint, resolve_completion_token_capacity};
 use crate::error::IngotError;
-use crate::proto::{CoreParameterSpec, ProgramKind, StorageClass};
+use crate::proto::{CoreParameterSpec, ProgramKind, SpeculativeContract, StorageClass};
 use crate::safetensors::ContainerForm;
 use crate::signing::{CoreClaim, VerifiedCore};
 
@@ -17,6 +17,39 @@ pub struct InspectReport {
     pub container_form: String,
     pub claim: CoreClaim,
     pub deployments: Vec<DeploymentInspect>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SpeculativeInspect {
+    pub method: String,
+    pub draft_tokens: u32,
+    pub ring_entries: u32,
+    pub target_layer_ids: Vec<u32>,
+    pub ple_storage: String,
+    pub valid_vocabulary: u32,
+}
+
+impl SpeculativeInspect {
+    pub fn from_contract(spec: Option<&SpeculativeContract>) -> Self {
+        match spec {
+            Some(s) => Self {
+                method: s.normalized_method().to_string(),
+                draft_tokens: s.draft_tokens,
+                ring_entries: s.ring_entries,
+                target_layer_ids: s.target_layer_ids.clone(),
+                ple_storage: s.normalized_ple_storage().to_string(),
+                valid_vocabulary: s.valid_vocabulary,
+            },
+            None => Self {
+                method: "none".to_string(),
+                draft_tokens: 0,
+                ring_entries: 0,
+                target_layer_ids: Vec::new(),
+                ple_storage: "none".to_string(),
+                valid_vocabulary: 0,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -40,6 +73,7 @@ pub struct DeploymentInspect {
     pub program_counts_by_kind: BTreeMap<String, usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub core_parameters: Vec<CoreParameterSpec>,
+    pub speculative: SpeculativeInspect,
     pub ranks: Vec<RankInspect>,
 }
 
@@ -122,6 +156,7 @@ pub fn build_inspect_report(verified: &VerifiedCore) -> Result<InspectReport, In
             state_rows_per_request: cont.state_rows_per_request,
             program_counts_by_kind: program_counts,
             core_parameters: contract.core_parameters.clone(),
+            speculative: SpeculativeInspect::from_contract(contract.speculative.as_ref()),
             ranks,
         });
     }

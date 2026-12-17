@@ -9,7 +9,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use superalloy_ingot::proto::{
-    CoreParameterSpec, DefaultSamplingParameters, FrontendContract, ProgramKind, ValueSource,
+    CoreParameterSpec, DefaultSamplingParameters, FrontendContract, InputIndexing, ProgramKind,
+    ValueSource, VisionCapacity,
 };
 use superalloy_ingot::ResolvedSamplingRequest;
 use superalloy_lattice::{RankConsensus, RankCoordinator, SingleRankCoordinator};
@@ -60,6 +61,8 @@ pub struct InferenceRequest {
     pub verbatim: bool,
     pub stops: StopConfig,
     pub grammar: Option<CompiledGrammar>,
+    /// Optional CPU-packed vision tensor bytes fed into `VALUE_SOURCE_IMAGE_TENSOR = 20`.
+    pub image_tensor_bytes: Option<Vec<u8>>,
 }
 
 /// Streamed event pushed from the P-core worker back to the Tokio HTTP/SSE/WS handler.
@@ -92,8 +95,12 @@ pub struct ModelInfo {
     pub max_active: usize,
     pub max_sequence_tokens: usize,
     pub effective_max_context: usize,
+    pub prefill_chunk_size: usize,
     pub page_tokens: usize,
     pub vocab_size: usize,
+    pub speculative_method: String,
+    pub draft_tokens: u32,
+    pub vision_capacity: VisionCapacity,
     pub sampling_defaults: DefaultSamplingParameters,
     pub frontend_contract: Option<FrontendContract>,
     pub core_parameters: Vec<CoreParameterSpec>,
@@ -120,6 +127,7 @@ struct ActiveStreamState {
     parser: StreamingOutputParser,
     grammar: Option<CompiledGrammar>,
     sampling: ResolvedSamplingRequest,
+    image_tensor_bytes: Option<Vec<u8>>,
     tx: tokio_mpsc::UnboundedSender<StreamEvent>,
     prompt_tokens: usize,
     completion_tokens: usize,
@@ -162,9 +170,39 @@ impl EngineHandle {
             .as_ref()
             .map(|v| v.vocabulary as usize)
             .unwrap_or(tokenizer.vocab_size());
+        let eos_token_ids = serving
+            .vocab
+            .as_ref()
+            .map(|v| v.eos_token_ids.clone())
+            .unwrap_or_else(|| tokenizer.eos_token_ids().to_vec());
         let sampling_defaults = serving
             .sampling_defaults
             .expect("validated ServingContract has sampling_defaults");
+        let (speculative_method, draft_tokens) = match serving.speculative.as_ref() {
+            Some(sc) => (sc.normalized_method().to_string(), sc.draft_tokens),
+            None => {
+                // Infer draft_tokens from any Speculative graph if SpeculativeContract was omitted.
+                let inferred_k = serving
+                    .graphs
+                    .iter()
+                    .filter(|g| ProgramKind::try_from(g.kind) == Ok(ProgramKind::Speculative))
+                    .filter_map(|g| {
+                        g.draft_tokens
+                            .or_else(|| g.verify_tokens.map(|v| v.saturating_sub(1)))
+                    })
+                    .max()
+                    .unwrap_or(0);
+                if inferred_k > 0 {
+                    ("mtp".to_string(), inferred_k)
+                } else {
+                    ("none".to_string(), 0)
+                }
+            }
+        };
+        let vision_capacity = serving
+            .vision
+            .clone()
+            .unwrap_or_else(VisionCapacity::text_only);
 
         let info = Arc::new(ModelInfo {
             model_id: serving.model_id.clone(),
@@ -173,8 +211,12 @@ impl EngineHandle {
             max_active,
             max_sequence_tokens: max_seq,
             effective_max_context: model.sizing.effective_max_context as usize,
+            prefill_chunk_size: serving.prefill_chunk_size as usize,
             page_tokens,
             vocab_size,
+            speculative_method,
+            draft_tokens,
+            vision_capacity,
             sampling_defaults,
             frontend_contract: serving.frontend.clone(),
             core_parameters: serving.core_parameters.clone(),
@@ -203,7 +245,8 @@ impl EngineHandle {
             config.policy,
             host_store,
         )?
-        .with_core_parameter_specs(serving.core_parameters.clone());
+        .with_core_parameter_specs(serving.core_parameters.clone())
+        .with_eos_token_ids(eos_token_ids);
         let ingress_limit = scheduler.ingress_limit();
         let device_ordinal = model.config.device_ordinal;
         let executor = ProgramExecutor::new(
@@ -561,6 +604,7 @@ fn run_worker_loop(
                             parser,
                             grammar: req.grammar,
                             sampling: req.sampling,
+                            image_tensor_bytes: req.image_tensor_bytes,
                             tx,
                             prompt_tokens: prompt_len,
                             completion_tokens: 0,
@@ -835,11 +879,11 @@ fn run_worker_loop(
     let _ = executor.shutdown_drain(shutdown_timeout);
 }
 
-/// Returns true when a `Decode` program consumes host-staged token/position inputs rather than
-/// reading its next autoregressive token solely from GPU-resident state.
+/// Returns true when a `Decode` or `Speculative` program consumes host-staged token/position
+/// inputs rather than reading its next autoregressive token solely from GPU-resident state.
 #[inline]
 fn plan_binds_host_decode_tokens(plan: &ScheduledPlan, model: &NativeModel) -> bool {
-    if plan.kind != ProgramKind::Decode {
+    if !matches!(plan.kind, ProgramKind::Decode | ProgramKind::Speculative) {
         return false;
     }
     model
@@ -852,6 +896,7 @@ fn plan_binds_host_decode_tokens(plan: &ScheduledPlan, model: &NativeModel) -> b
                     ValueSource::PromptToken
                         | ValueSource::PendingToken
                         | ValueSource::PromptPosition
+                        | ValueSource::SpeculativePrefixLimit
                 )
             })
         })
@@ -1114,6 +1159,48 @@ fn encode_value_source_bytes(
                 Some(mask_bytes)
             }
         }
+        ValueSource::SpeculativePrefixLimit => {
+            let n = lane_cap.min(avail_bytes / 4);
+            if n == 0 {
+                return None;
+            }
+            let mut limits = vec![0i32; n];
+            for (i, lane) in plan.lanes.iter().enumerate().take(n) {
+                let width = match lane.phase {
+                    PlannedPhase::Decode { width } => width.max(1),
+                    _ => 0,
+                };
+                let capped = if let Some(view) = scheduler.active_request_stage_view(lane.request_id)
+                {
+                    let rem = view
+                        .max_output_tokens
+                        .saturating_sub(view.generated_tokens.len());
+                    width.min(rem.max(1))
+                } else {
+                    width
+                };
+                limits[i] = capped as i32;
+            }
+            Some(limits.iter().flat_map(|v| v.to_le_bytes()).collect())
+        }
+        ValueSource::ImageTensor => {
+            if avail_bytes == 0 {
+                return None;
+            }
+            let first_img = plan
+                .lanes
+                .iter()
+                .find_map(|l| {
+                    streams
+                        .get(&l.request_id)
+                        .and_then(|st| st.image_tensor_bytes.as_ref())
+                })?;
+            let copy_len = first_img.len().min(avail_bytes);
+            if copy_len == 0 {
+                return None;
+            }
+            Some(first_img[..copy_len].to_vec())
+        }
         ValueSource::CoreParameter => {
             let n = lane_cap.min(avail_bytes / 4);
             if n == 0 {
@@ -1153,21 +1240,53 @@ fn upload_plan_inputs(
 
     for binding in inputs {
         let src = ValueSource::try_from(binding.source).unwrap_or(ValueSource::Unspecified);
+        let indexing = InputIndexing::try_from(binding.indexing).unwrap_or(InputIndexing::Unspecified);
         let avail_bytes = executor
             .model()
             .allocation(binding.allocation_id)
             .map(|a| a.buffer.len().saturating_sub(binding.byte_offset as usize))
             .unwrap_or(0);
-        if let Some(bytes) = encode_value_source_bytes(
-            src,
-            binding.core_parameter_index,
-            avail_bytes,
-            lane_cap,
-            plan,
-            scheduler,
-            streams,
-            tokenizer,
-        ) {
+        let bytes_opt = if src == ValueSource::PromptPosition
+            && plan.kind == ProgramKind::Speculative
+            && indexing == InputIndexing::PackedToken
+        {
+            let max_elems = avail_bytes / 4;
+            if max_elems == 0 {
+                None
+            } else {
+                let mut positions = vec![-1i32; max_elems];
+                let mut cursor = 0usize;
+                for lane in &plan.lanes {
+                    let width = match lane.phase {
+                        PlannedPhase::Decode { width } => width.max(1),
+                        _ => 1,
+                    };
+                    if let Some(view) = scheduler.active_request_stage_view(lane.request_id) {
+                        let base_pos = kv_consumed_before_step(&view);
+                        for k in 0..width {
+                            if cursor >= max_elems {
+                                break;
+                            }
+                            positions[cursor] = (base_pos + k) as i32;
+                            cursor += 1;
+                        }
+                    }
+                }
+                Some(positions.iter().flat_map(|v| v.to_le_bytes()).collect())
+            }
+        } else {
+            encode_value_source_bytes(
+                src,
+                binding.core_parameter_index,
+                avail_bytes,
+                lane_cap,
+                plan,
+                scheduler,
+                streams,
+                tokenizer,
+            )
+        };
+        if let Some(bytes) = bytes_opt {
             if !bytes.is_empty() {
                 executor.stage_input_write(binding.allocation_id, binding.byte_offset, &bytes)?;
             }
@@ -1297,6 +1416,7 @@ mod tests {
                 parser: StreamingOutputParser::from_contract(None, true, StopConfig::default()),
                 grammar: None,
                 sampling,
+                image_tensor_bytes: None,
                 tx,
                 prompt_tokens: 5,
                 completion_tokens: 0,

@@ -1,0 +1,101 @@
+{
+  "canonical_residency": {
+    "dflash2": {
+      "base_weights_gib": 18.183,
+      "continuation_pool_gib": 1.071,
+      "draft_weights_gib": 0.922,
+      "fits_m5pro_36gib": true,
+      "kv_cache_gib": 0.25,
+      "total_serving_gib": 20.707
+    },
+    "mtp": {
+      "base_weights_gib": 18.183,
+      "continuation_pool_gib": 0.965,
+      "draft_weights_gib": 0.592,
+      "fits_m5pro_36gib": true,
+      "kv_cache_gib": 0.312,
+      "total_serving_gib": 20.334
+    },
+    "none": {
+      "base_weights_gib": 18.183,
+      "continuation_pool_gib": 0.895,
+      "draft_weights_gib": 0.0,
+      "fits_m5pro_36gib": true,
+      "kv_cache_gib": 0.25,
+      "total_serving_gib": 19.609
+    }
+  },
+  "dflash2_checks": {
+    "embed_norm_on_vs_off_diff": 203.0,
+    "pad_vocab_all_neginf": true,
+    "post_softcap_finite_count": 13,
+    "post_softcap_nan_count": 0,
+    "post_softcap_neginf_count": 3
+  },
+  "gates": {
+    "all_passed": true,
+    "canonical_residency_le_36gib": true,
+    "dflash2_embed_norm_on_vs_off": true,
+    "dflash2_post_softcap_neginf": true,
+    "looped_core_bf16_gpu_parity": true,
+    "looped_core_nvfp4_gpu_parity": true,
+    "mtp_dspark_reference_parity": true,
+    "null_row_zero_immutable": true,
+    "poison_0x7fc0dead_bit_exact": true,
+    "ring_verify_10entry_wraparound_cpu": true,
+    "ring_verify_10entry_wraparound_gpu": true,
+    "ssd_prefix_restore_under_500ms": true
+  },
+  "metal4_gpu": {
+    "arms": {
+      "bf16": {
+        "decode_cosine": 0.999976,
+        "decode_max_abs": 0.011031,
+        "ingot_verified": true,
+        "prefill_cosine": 0.999965,
+        "prefill_max_abs": 0.017249,
+        "unpadded_vocab_mask_neg_inf": true
+      },
+      "nvfp4": {
+        "decode_cosine": 0.998086,
+        "decode_max_abs": 0.119161,
+        "ingot_verified": true,
+        "prefill_cosine": 0.994666,
+        "prefill_max_abs": 0.229992,
+        "unpadded_vocab_mask_neg_inf": true
+      }
+    },
+    "m3_grain_kernels_present": true,
+    "null_row_zero": true,
+    "poison_bit_exact": true,
+    "poison_max_diff": 0.0,
+    "ring_verify_10entry_gpu": {
+      "accepted_emitted_count": 4,
+      "emitted_tokens": [
+        10,
+        20,
+        30,
+        99
+      ],
+      "new_head": 2,
+      "null_row_zero": true,
+      "old_head": 8
+    },
+    "ssd_prefix_restore": {
+      "bit_exact": true,
+      "restore_seconds": 3.1e-05,
+      "snapshot_bytes": 143104,
+      "under_500ms": true
+    }
+  },
+  "milestone": "M3-Rung3-Inkling2-Mini",
+  "mode": "synthetic_smoke",
+  "mtp_dspark_checks": {
+    "all_in_valid_vocab": true,
+    "draft_tokens_count": 7,
+    "pad_vocab_all_neginf": true
+  },
+  "schema_version": 1,
+  "speculative_method": "dflash2",
+  "timestamp_utc": "2026-12-16T23:38:18.521978+00:00"
+}

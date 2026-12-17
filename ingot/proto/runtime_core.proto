@@ -356,6 +356,15 @@ message CoreParameterSpec {
   uint32 parameter_index = 6;
 }
 
+message SpeculativeContract {
+  string method = 1;                  // "none", "mtp", "dflash2"
+  uint32 draft_tokens = 2;            // K (e.g. 0, 1, 3, 7)
+  uint32 ring_entries = 3;            // 10 for rotated ring verify (#120), or 0
+  repeated uint32 target_layer_ids = 4;
+  string ple_storage = 5;             // "none", "uma", "ssd"
+  uint32 valid_vocabulary = 6;        // optional unpadded vocab (e.g. 200058), 0 = vocab.vocabulary
+}
+
 message ServingContract {
   string model_id = 1;
   string identity = 2;
@@ -379,4 +388,5 @@ message ServingContract {
   repeated StartupTuningProgram startup_tuning = 20;
   repeated TensorDescriptor tensors = 21;
   repeated CoreParameterSpec core_parameters = 22;
+  SpeculativeContract speculative = 23;
 }

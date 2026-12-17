@@ -2,6 +2,7 @@ pub mod grammar;
 pub mod parser;
 pub mod template;
 pub mod tokenizer;
+pub mod vision;
 
 pub use grammar::{validate_value_against_schema, CompiledGrammar};
 pub use parser::{
@@ -11,3 +12,9 @@ pub use parser::{
 };
 pub use template::{ChatMessage, ChatTemplate, MessageCut, RenderedPrompt};
 pub use tokenizer::{read_verified_asset, NativeTokenizer};
+pub use vision::{
+    apply_exif_orientation, decode_base64_bounded, decode_bmp, decode_image_bytes, decode_jpeg,
+    decode_png, pack_image_data_uris, pack_raw_images, parse_image_data_uri,
+    parse_jpeg_exif_orientation, resize_rgb_bilinear, PackedVisionInput, RgbImage,
+    DEFAULT_PATCH_SIZE, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS, MAX_RAW_IMAGE_BYTES,
+};

@@ -139,8 +139,15 @@ pub struct SchedulerMetricsSnapshot {
     pub queued_requests: usize,
     pub kv_pages_total: u32,
     pub kv_pages_used: u32,
+    pub kv_used_bytes: u64,
     pub prefix_hits_total: u64,
     pub prefix_misses_total: u64,
+    pub prefix_cache_reused_tokens_total: u64,
+    pub prefill_tokens_total: u64,
+    pub decode_tokens_total: u64,
+    pub speculative_steps_total: u64,
+    pub speculative_drafted_tokens_total: u64,
+    pub speculative_accepted_tokens_total: u64,
     pub temper_restores_total: u64,
     pub temper_spills_total: u64,
     pub preemptions_total: u64,
@@ -159,10 +166,13 @@ pub struct UsefulWorkScheduler {
     host_store: Option<Box<dyn HostStore>>,
     offload_identity: OffloadIdentity,
     core_parameter_specs: Vec<CoreParameterSpec>,
+    eos_token_ids: Vec<u32>,
     catalog: Vec<CatalogProgram>,
     max_active: usize,
     max_sequence_tokens: usize,
     page_tokens: usize,
+    page_bytes: u64,
+    max_decode_step_tokens: usize,
     queue_capacity: usize,
     next_generation: u64,
     now_ns: u64,
@@ -175,6 +185,12 @@ pub struct UsefulWorkScheduler {
     ready_restores: Vec<(TicketId, CheckpointPayload, Vec<PageId>, SnapshotId)>,
     prefix_hits_total: u64,
     prefix_misses_total: u64,
+    prefix_cache_reused_tokens_total: u64,
+    prefill_tokens_total: u64,
+    decode_tokens_total: u64,
+    speculative_steps_total: u64,
+    speculative_drafted_tokens_total: u64,
+    speculative_accepted_tokens_total: u64,
     temper_restores_total: u64,
     temper_spills_total: u64,
     preemptions_total: u64,
@@ -202,10 +218,18 @@ impl UsefulWorkScheduler {
         let mut costs = CostCatalog::new(policy.estimate_ttl_ns);
         let mut catalog = Vec::with_capacity(graphs.len());
         let mut has_spec = false;
+        let mut max_decode_step_tokens = 1usize;
         for (idx, g) in graphs.iter().enumerate() {
             let kind = ProgramKind::try_from(g.kind).unwrap_or(ProgramKind::Unspecified);
             if kind == ProgramKind::Speculative {
                 has_spec = true;
+                let step_w = g
+                    .verify_tokens
+                    .map(|v| v as usize)
+                    .or_else(|| g.draft_tokens.map(|d| (d as usize) + 1))
+                    .unwrap_or(g.token_capacity as usize)
+                    .max(1);
+                max_decode_step_tokens = max_decode_step_tokens.max(step_w);
             }
             let key = GraphCostKey::from_contract(g);
             costs.register(key);
@@ -246,10 +270,13 @@ impl UsefulWorkScheduler {
             host_store,
             offload_identity,
             core_parameter_specs: Vec::new(),
+            eos_token_ids: Vec::new(),
             catalog,
             max_active,
             max_sequence_tokens,
             page_tokens: page_tokens.max(1),
+            page_bytes,
+            max_decode_step_tokens,
             queue_capacity,
             next_generation: 1,
             now_ns: 0,
@@ -261,6 +288,12 @@ impl UsefulWorkScheduler {
             ready_restores: Vec::new(),
             prefix_hits_total: 0,
             prefix_misses_total: 0,
+            prefix_cache_reused_tokens_total: 0,
+            prefill_tokens_total: 0,
+            decode_tokens_total: 0,
+            speculative_steps_total: 0,
+            speculative_drafted_tokens_total: 0,
+            speculative_accepted_tokens_total: 0,
             temper_restores_total: 0,
             temper_spills_total: 0,
             preemptions_total: 0,
@@ -276,6 +309,13 @@ impl UsefulWorkScheduler {
     /// honors `affects_prefix_cache` and stage views index values by `parameter_index`.
     pub fn with_core_parameter_specs(mut self, specs: Vec<CoreParameterSpec>) -> Self {
         self.core_parameter_specs = specs;
+        self
+    }
+
+    /// Attach EOS token IDs from `VocabContract.eos_token_ids` so multi-token speculative
+    /// bursts trim any tokens at/after the first EOS cleanly.
+    pub fn with_eos_token_ids(mut self, eos_token_ids: Vec<u32>) -> Self {
+        self.eos_token_ids = eos_token_ids;
         self
     }
 
@@ -373,13 +413,21 @@ impl UsefulWorkScheduler {
     pub fn metrics_snapshot(&self) -> SchedulerMetricsSnapshot {
         let total = self.prefix_tree.pages.total_pages();
         let free = self.prefix_tree.pages.free_count() as u32;
+        let used = total.saturating_sub(free);
         SchedulerMetricsSnapshot {
             active_requests: self.resident.len(),
             queued_requests: self.waiting.len(),
             kv_pages_total: total,
-            kv_pages_used: total.saturating_sub(free),
+            kv_pages_used: used,
+            kv_used_bytes: u64::from(used).saturating_mul(self.page_bytes),
             prefix_hits_total: self.prefix_hits_total,
             prefix_misses_total: self.prefix_misses_total,
+            prefix_cache_reused_tokens_total: self.prefix_cache_reused_tokens_total,
+            prefill_tokens_total: self.prefill_tokens_total,
+            decode_tokens_total: self.decode_tokens_total,
+            speculative_steps_total: self.speculative_steps_total,
+            speculative_drafted_tokens_total: self.speculative_drafted_tokens_total,
+            speculative_accepted_tokens_total: self.speculative_accepted_tokens_total,
             temper_restores_total: self.temper_restores_total,
             temper_spills_total: self.temper_spills_total,
             preemptions_total: self.preemptions_total,
@@ -587,6 +635,9 @@ impl UsefulWorkScheduler {
                 let _ = self.prefix_tree.touch(m.id);
                 pinned_cp = Some(m.id);
                 self.prefix_hits_total += 1;
+                self.prefix_cache_reused_tokens_total = self
+                    .prefix_cache_reused_tokens_total
+                    .saturating_add(resident_consumed);
                 if self.has_program_kind(ProgramKind::Restore) {
                     needs_restore = true;
                 }
@@ -692,7 +743,8 @@ impl UsefulWorkScheduler {
             if req.cancelled || req.needs_terminal_snapshot || req.remaining_prompt() > 0 {
                 continue;
             }
-            let total_tokens = req.consumed_tokens + req.generated_tokens.len() + 1;
+            let total_tokens =
+                req.consumed_tokens + req.generated_tokens.len() + self.max_decode_step_tokens;
             let needed = self.pages_for_tokens(total_tokens);
             let pinned_pages = req
                 .pinned_checkpoint
@@ -1001,6 +1053,8 @@ impl UsefulWorkScheduler {
                 }
                 PlannedPhase::Prefill { tokens, terminal } => {
                     res.consumed_tokens = (res.consumed_tokens + tokens).min(res.prompt_tokens.len());
+                    self.prefill_tokens_total =
+                        self.prefill_tokens_total.saturating_add(tokens as u64);
                     let mut emitted = Vec::new();
                     let mut finished = false;
                     let mut finish_reason = None;
@@ -1008,7 +1062,23 @@ impl UsefulWorkScheduler {
                         if let Some(r) = rec {
                             if r.status != CompletionStatus::Inactive && !r.tokens.is_empty() {
                                 emitted = r.tokens.clone();
+                                let rem = res.remaining_output();
+                                if emitted.len() > rem {
+                                    emitted.truncate(rem);
+                                }
+                                if !self.eos_token_ids.is_empty() {
+                                    if let Some(eos_pos) =
+                                        emitted.iter().position(|t| self.eos_token_ids.contains(t))
+                                    {
+                                        emitted.truncate(eos_pos);
+                                        finished = true;
+                                        finish_reason = Some(FinishReason::Stop);
+                                    }
+                                }
                                 res.generated_tokens.extend_from_slice(&emitted);
+                                self.decode_tokens_total = self
+                                    .decode_tokens_total
+                                    .saturating_add(emitted.len() as u64);
                             }
                             match r.status {
                                 CompletionStatus::StoppedEos => {
@@ -1051,10 +1121,16 @@ impl UsefulWorkScheduler {
                     }
                 }
                 PlannedPhase::Decode { .. } | PlannedPhase::Resume => {
+                    let planned_width = match lane.phase {
+                        PlannedPhase::Decode { width } => width,
+                        _ => 1,
+                    };
                     res.needs_resume = false;
                     let mut emitted = Vec::new();
                     let mut finished = false;
                     let mut finish_reason = None;
+                    let mut hit_eos = false;
+                    let mut offered_drafts_in_step = 0u64;
 
                     if let Some(r) = rec {
                         if r.status != CompletionStatus::Inactive {
@@ -1064,18 +1140,46 @@ impl UsefulWorkScheduler {
                             if emitted.len() > rem {
                                 emitted.truncate(rem);
                             }
+                            // Trim any tokens at/after the first EOS token in the burst.
+                            if !self.eos_token_ids.is_empty() {
+                                if let Some(eos_pos) =
+                                    emitted.iter().position(|t| self.eos_token_ids.contains(t))
+                                {
+                                    emitted.truncate(eos_pos);
+                                    hit_eos = true;
+                                    finished = true;
+                                    finish_reason = Some(FinishReason::Stop);
+                                }
+                            }
                             res.generated_tokens.extend_from_slice(&emitted);
+                            self.decode_tokens_total = self
+                                .decode_tokens_total
+                                .saturating_add(emitted.len() as u64);
 
-                            if r.offered_drafts > 0 {
+                            let (eff_offered, eff_accepted) = if r.offered_drafts > 0 {
+                                (r.offered_drafts as usize, r.accepted_drafts as usize)
+                            } else if committed.plan.kind == ProgramKind::Speculative
+                                && planned_width > 1
+                            {
+                                let drafted = planned_width - 1;
+                                let total_valid = emitted.len() + usize::from(hit_eos);
+                                let accepted = total_valid.saturating_sub(1).min(drafted);
+                                (drafted, accepted)
+                            } else {
+                                (0, 0)
+                            };
+                            if eff_offered > 0 {
+                                offered_drafts_in_step = eff_offered as u64;
                                 res.acceptance.age(emitted.len() as u64);
                                 res.acceptance.observe_binary(
-                                    r.offered_drafts as usize,
-                                    r.accepted_drafts as usize,
-                                    matches!(
-                                        r.status,
-                                        CompletionStatus::StoppedEos
-                                            | CompletionStatus::StoppedLength
-                                    ),
+                                    eff_offered,
+                                    eff_accepted,
+                                    hit_eos
+                                        || matches!(
+                                            r.status,
+                                            CompletionStatus::StoppedEos
+                                                | CompletionStatus::StoppedLength
+                                        ),
                                     &mut self.population_prior,
                                 );
                             }
@@ -1091,6 +1195,22 @@ impl UsefulWorkScheduler {
                                 _ => {}
                             }
                         }
+                    }
+                    if committed.plan.kind == ProgramKind::Speculative {
+                        self.speculative_steps_total =
+                            self.speculative_steps_total.saturating_add(1);
+                        let drafted = if offered_drafts_in_step > 0 {
+                            offered_drafts_in_step
+                        } else {
+                            planned_width.saturating_sub(1) as u64
+                        };
+                        let accepted = (emitted.len() + usize::from(hit_eos)) as u64;
+                        self.speculative_drafted_tokens_total = self
+                            .speculative_drafted_tokens_total
+                            .saturating_add(drafted);
+                        self.speculative_accepted_tokens_total = self
+                            .speculative_accepted_tokens_total
+                            .saturating_add(accepted);
                     }
                     if res.generated_tokens.len() >= res.max_output_tokens {
                         finished = true;

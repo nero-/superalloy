@@ -511,6 +511,11 @@ class RuntimeCoreExporter:
                 frontend_assets = (
                     dict(artifacts.frontend_assets) if artifacts.frontend_assets else None
                 )
+                speculative_arg = (
+                    contract.speculative.to_dict()
+                    if contract.speculative is not None
+                    else None
+                )
                 export_meta = dict(
                     self._crucible.export_ingot(
                         json.dumps(crucible_payload, sort_keys=True),
@@ -522,6 +527,7 @@ class RuntimeCoreExporter:
                         resolved_publisher_id,
                         program_bundle_json,
                         frontend_assets,
+                        speculative_arg,
                     )
                 )
                 out_path = Path(export_meta["output_path"])

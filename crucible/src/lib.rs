@@ -27,7 +27,11 @@ use crate::arena::{
     PreparationArenaState, PAGE_ALIGN_BYTES, STATE_ALIGN_BYTES, STRIDE_ALIGN_BYTES,
 };
 use crate::error::CrucibleError;
-use crate::export::{export_ingot_native, generate_ed25519_keypair_native, verify_ingot_native};
+use crate::export::{
+    export_ingot_native_with_speculative, generate_ed25519_keypair_native, verify_ingot_native,
+};
+#[cfg(test)]
+use crate::export::export_ingot_native;
 #[cfg(feature = "qualification")]
 use crate::qualification::{
     ReplayArgBindingSpec, ReplayOpSpec, ReplaySession, DEFAULT_POISON_PATTERN_U32,
@@ -68,6 +72,54 @@ fn json_to_py(py: Python<'_>, val: &Value) -> PyResult<Py<PyAny>> {
             Ok(dict.into_any().unbind())
         }
     }
+}
+
+fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+    if obj.is_none() {
+        return Ok(Value::Null);
+    }
+    if let Ok(b) = obj.extract::<bool>() {
+        return Ok(Value::Bool(b));
+    }
+    if let Ok(i) = obj.extract::<i64>() {
+        return Ok(Value::Number(i.into()));
+    }
+    if let Ok(u) = obj.extract::<u64>() {
+        return Ok(Value::Number(u.into()));
+    }
+    if let Ok(f) = obj.extract::<f64>() {
+        let num = serde_json::Number::from_f64(f).ok_or_else(|| {
+            CrucibleError::InvalidArg("non-finite float in speculative parameter".to_string())
+        })?;
+        return Ok(Value::Number(num));
+    }
+    if let Ok(s) = obj.extract::<String>() {
+        return Ok(Value::String(s));
+    }
+    if let Ok(dict) = obj.cast::<PyDict>() {
+        let mut map = serde_json::Map::new();
+        for (k, v) in dict.iter() {
+            let key: String = k.extract()?;
+            map.insert(key, py_to_json(&v)?);
+        }
+        return Ok(Value::Object(map));
+    }
+    if let Ok(list) = obj.cast::<PyList>() {
+        let mut arr = Vec::with_capacity(list.len());
+        for item in list.iter() {
+            arr.push(py_to_json(&item)?);
+        }
+        return Ok(Value::Array(arr));
+    }
+    if let Ok(seq) = obj.extract::<Vec<u64>>() {
+        return Ok(Value::Array(
+            seq.into_iter().map(|n| Value::Number(n.into())).collect(),
+        ));
+    }
+    Err(CrucibleError::InvalidArg(
+        "unsupported Python value type for JSON conversion".to_string(),
+    )
+    .into())
 }
 
 fn serialize_to_py<T: serde::Serialize>(py: Python<'_>, value: &T) -> PyResult<Py<PyAny>> {
@@ -266,7 +318,7 @@ fn compile_mtl4_archive(
 /// (`ExecutableKind::Program`), and optional SHA-256 authenticated `FrontendAsset`s, sign with
 /// Ed25519 `ProtectedCore`, and return exact digest & path metadata.
 #[pyfunction]
-#[pyo3(signature = (contract_json, payloads, archive_path, output_path, output_format, signing_key_hex=None, publisher_id=None, program_bundle_json=None, frontend_assets=None))]
+#[pyo3(signature = (contract_json, payloads, archive_path, output_path, output_format, signing_key_hex=None, publisher_id=None, program_bundle_json=None, frontend_assets=None, speculative=None))]
 #[allow(clippy::too_many_arguments)]
 fn export_ingot(
     py: Python<'_>,
@@ -279,6 +331,7 @@ fn export_ingot(
     publisher_id: Option<String>,
     program_bundle_json: Option<String>,
     frontend_assets: Option<&Bound<'_, PyDict>>,
+    speculative: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Py<PyAny>> {
     let mut payload_map: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for (k, v) in payloads.iter() {
@@ -298,10 +351,22 @@ fn export_ingot(
             assets_map = Some(m);
         }
     }
+    let speculative_json: Option<String> = match speculative {
+        None => None,
+        Some(obj) if obj.is_none() => None,
+        Some(obj) => {
+            if let Ok(s) = obj.extract::<String>() {
+                Some(s)
+            } else {
+                let val = py_to_json(obj)?;
+                Some(serde_json::to_string(&val).map_err(CrucibleError::from)?)
+            }
+        }
+    };
     let arch_path = archive_path.map(PathBuf::from);
     let out_path = PathBuf::from(output_path);
     let report = py.detach(|| {
-        export_ingot_native(
+        export_ingot_native_with_speculative(
             &contract_json,
             &payload_map,
             arch_path.as_deref(),
@@ -311,6 +376,7 @@ fn export_ingot(
             publisher_id.as_deref(),
             program_bundle_json.as_deref(),
             assets_map.as_ref(),
+            speculative_json.as_deref(),
         )
     })?;
     serialize_to_py(py, &report)
@@ -1247,6 +1313,70 @@ mod tests {
             Some("superalloy-test"),
             None,
             None,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn export_and_verify_ingot_with_speculative_contract() {
+        let dir = temp_dir("speculative_contract");
+        let _cleanup = Cleanup(dir.clone());
+
+        let (sk_hex, pk_hex) = generate_ed25519_keypair_native().unwrap();
+        let mut payloads = BTreeMap::new();
+        payloads.insert("w.scale".to_string(), vec![0x33u8; 16_384]);
+
+        // 1. Export via explicit speculative_json override.
+        let spec_json = serde_json::json!({
+            "method": "dflash2",
+            "draft_tokens": 3,
+            "ring_entries": 10,
+            "target_layer_ids": [2, 6, 10],
+            "ple_storage": "ssd",
+            "valid_vocabulary": 1000
+        })
+        .to_string();
+        let packed = dir.join("spec_dflash2.safetensors");
+        export_ingot_native_with_speculative(
+            &sample_contract_json(),
+            &payloads,
+            None,
+            &packed,
+            "packed",
+            Some(&sk_hex),
+            Some("superalloy-test"),
+            None,
+            None,
+            Some(&spec_json),
+        )
+        .expect("export with speculative contract");
+
+        let ver = verify_ingot_native(&packed, Some(&pk_hex)).expect("verify speculative ingot");
+        assert_eq!(ver["deployments"][0]["speculative"]["method"], "dflash2");
+        assert_eq!(ver["deployments"][0]["speculative"]["draft_tokens"], 3);
+        assert_eq!(ver["deployments"][0]["speculative"]["ring_entries"], 10);
+        assert_eq!(ver["deployments"][0]["speculative"]["ple_storage"], "ssd");
+        assert_eq!(ver["deployments"][0]["speculative"]["valid_vocabulary"], 1000);
+
+        // 2. Invalid ring_entries < draft_tokens + 2 rejected at export time.
+        let bad_spec = serde_json::json!({
+            "method": "dflash2",
+            "draft_tokens": 3,
+            "ring_entries": 4,
+            "ple_storage": "none"
+        })
+        .to_string();
+        assert!(export_ingot_native_with_speculative(
+            &sample_contract_json(),
+            &payloads,
+            None,
+            &dir.join("bad_spec.safetensors"),
+            "packed",
+            Some(&sk_hex),
+            Some("superalloy-test"),
+            None,
+            None,
+            Some(&bad_spec),
         )
         .is_err());
     }

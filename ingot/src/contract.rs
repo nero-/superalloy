@@ -14,8 +14,8 @@ use crate::proto::{
     DefaultSamplingParameters, DynamicCapacityGroup, FrontendContract, GraphContract,
     ImageLayoutKind, ImagePreprocessorKind, Initializer, InputIndexing, ProgramKind,
     ReasoningParserKind, RelocationKind, SamplingFloatRange, SamplingIntRange, ServingContract,
-    StateAccessKind, StorageClass, TensorDType, TensorDescriptor, ToolParserKind, ValueSource,
-    VisionCapacity, VocabContract,
+    SpeculativeContract, StateAccessKind, StorageClass, TensorDType, TensorDescriptor,
+    ToolParserKind, ValueSource, VisionCapacity, VocabContract,
 };
 
 pub const MIN_MODEL_CONTRACT_VERSION: u32 = 1;
@@ -357,6 +357,15 @@ impl PreparedContract {
         // 9b. Validate declared CoreParameterSpecs (unique non-empty names, finite ordered bounds,
         //     unique parameter_index).
         let core_param_indices = validate_core_parameters(&s.core_parameters)?;
+
+        // 9c. Validate optional SpeculativeContract (tag 23).
+        if let Some(spec) = s.speculative.as_ref() {
+            validate_speculative_contract(
+                spec,
+                self.resolved_completion_token_capacity(),
+                vocab.vocabulary,
+            )?;
+        }
 
         // 10. Validate graphs & collect request input/state allocation IDs for startup-tuning isolation.
         let mut graph_names: HashSet<&str> = HashSet::new();
@@ -1050,6 +1059,56 @@ pub fn validate_core_parameters(params: &[CoreParameterSpec]) -> Result<HashSet<
         }
     }
     Ok(indices)
+}
+
+/// Validate [`SpeculativeContract`] (tag 23 on `ServingContract`):
+/// - `method` must be in `{"", "none", "mtp", "dflash2"}`.
+/// - `ple_storage` must be in `{"", "none", "uma", "ssd"}`.
+/// - When `method` is enabled (`!= ""` and `!= "none"`):
+///   - `draft_tokens` must be in `1..=resolved_completion_token_capacity`.
+///   - When `ring_entries > 0`, `ring_entries >= draft_tokens + 2`.
+/// - When `valid_vocabulary > 0`, `valid_vocabulary <= vocabulary`.
+pub fn validate_speculative_contract(
+    spec: &SpeculativeContract,
+    resolved_completion_tokens: u32,
+    vocabulary: u64,
+) -> Result<(), IngotError> {
+    if !matches!(spec.method.as_str(), "" | "none" | "mtp" | "dflash2") {
+        return Err(IngotError::ContractValidation(format!(
+            "invalid SpeculativeContract.method `{}` (expected one of \"\", \"none\", \"mtp\", \"dflash2\")",
+            spec.method
+        )));
+    }
+    if !matches!(spec.ple_storage.as_str(), "" | "none" | "uma" | "ssd") {
+        return Err(IngotError::ContractValidation(format!(
+            "invalid SpeculativeContract.ple_storage `{}` (expected one of \"\", \"none\", \"uma\", \"ssd\")",
+            spec.ple_storage
+        )));
+    }
+    if spec.is_enabled() {
+        if spec.draft_tokens < 1 || spec.draft_tokens > resolved_completion_tokens {
+            return Err(IngotError::ContractValidation(format!(
+                "SpeculativeContract.draft_tokens ({}) must be in 1..={resolved_completion_tokens} when method is `{}`",
+                spec.draft_tokens, spec.method
+            )));
+        }
+        if spec.ring_entries > 0 {
+            let min_ring = spec.draft_tokens.saturating_add(2);
+            if spec.ring_entries < min_ring {
+                return Err(IngotError::ContractValidation(format!(
+                    "SpeculativeContract.ring_entries ({}) must be >= draft_tokens + 2 ({min_ring})",
+                    spec.ring_entries
+                )));
+            }
+        }
+    }
+    if spec.valid_vocabulary > 0 && u64::from(spec.valid_vocabulary) > vocabulary {
+        return Err(IngotError::ContractValidation(format!(
+            "SpeculativeContract.valid_vocabulary ({}) exceeds VocabContract.vocabulary ({vocabulary})",
+            spec.valid_vocabulary
+        )));
+    }
+    Ok(())
 }
 
 fn validate_graph_contract(

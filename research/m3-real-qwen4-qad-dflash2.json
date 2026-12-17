@@ -1,0 +1,74 @@
+{
+  "arm": "nvfp4",
+  "canonical_35b_a3b_residency": {
+    "mxfp4": {
+      "fits_m5pro_40gib": true,
+      "fits_ssd_22gib": true,
+      "fits_ssd_26gib_spec": true,
+      "fits_uma_33gib": true,
+      "kv_4o6_128k_gib": 0.7812,
+      "kv_4o6_256k_gib": 1.5625,
+      "kv_4o6_kib_per_tok": 6.25,
+      "ssd_ple_core_gib": 19.985,
+      "ssd_ple_total_serving_gib": 20.672,
+      "ssd_ple_with_spec_serving_gib": 21.388,
+      "uma_ple_total_serving_gib": 30.745
+    },
+    "nvfp4": {
+      "fits_m5pro_40gib": true,
+      "fits_ssd_22gib": true,
+      "fits_ssd_26gib_spec": true,
+      "fits_uma_33gib": true,
+      "kv_4o6_128k_gib": 0.7812,
+      "kv_4o6_256k_gib": 1.5625,
+      "kv_4o6_kib_per_tok": 6.25,
+      "ssd_ple_core_gib": 21.004,
+      "ssd_ple_total_serving_gib": 21.691,
+      "ssd_ple_with_spec_serving_gib": 22.407,
+      "uma_ple_total_serving_gib": 32.36
+    },
+    "pqa8": {
+      "fits_m5pro_40gib": true,
+      "fits_ssd_22gib": true,
+      "fits_ssd_26gib_spec": true,
+      "fits_uma_33gib": true,
+      "kv_4o6_128k_gib": 0.7812,
+      "kv_4o6_256k_gib": 1.5625,
+      "kv_4o6_kib_per_tok": 6.25,
+      "ssd_ple_core_gib": 20.923,
+      "ssd_ple_total_serving_gib": 21.609,
+      "ssd_ple_with_spec_serving_gib": 22.325,
+      "uma_ple_total_serving_gib": 32.278
+    }
+  },
+  "checkpoint_dir": "/Users/jg/.cache/superalloy/models/Qwen4-35B-A3B-LIL-QAD",
+  "draft_checkpoint_dir": "/Users/jg/.cache/superalloy/models/Qwen4-35B-A3B-Dflash2",
+  "draft_validated": true,
+  "export_seconds": 140.138,
+  "gates": {
+    "all_passed": true,
+    "canonical_35b_residency_pass": true,
+    "checkpoint_validated": true,
+    "ingot_export_and_verify_pass": true,
+    "serve_smoke_pass": true
+  },
+  "ingot_path": "/Users/jg/.cache/superalloy/ingots/qwen4-35b-qad-dflash2",
+  "kv_precision": "4o6",
+  "milestone": "M3-Rung2-Qwen4-NVFP4",
+  "mode": "real_checkpoint",
+  "mtp_expert_format": "nvfp4_per_expert",
+  "mxfp8_linear_count": 375,
+  "ple_format": "nvfp4",
+  "ple_sidecar_path": "/Users/jg/.cache/superalloy/ingots/qwen4-35b-qad-dflash2/ple_ssd_sidecar.bin",
+  "ple_storage": "ssd",
+  "quant_algo": "MIXED_PRECISION",
+  "schema_version": 1,
+  "serve_smoke": {
+    "executed": false,
+    "passed": true
+  },
+  "speculative_method": "dflash2",
+  "timestamp_utc": "2026-12-17T02:58:05.936130+00:00",
+  "total_weight_bytes": 22380674560,
+  "weight_bytes_per_decode_step": 3275233536
+}

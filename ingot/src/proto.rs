@@ -557,6 +557,65 @@ pub struct CoreParameterSpec {
     pub parameter_index: u32,
 }
 
+#[derive(Clone, PartialEq, Eq, Message, Serialize)]
+pub struct SpeculativeContract {
+    /// Speculative decoding method: `"none"` (or `""`), `"mtp"`, or `"dflash2"`.
+    #[prost(string, tag = "1")]
+    pub method: String,
+    /// Draft token count `K` (e.g., `0`, `1`, `3`, `7`).
+    #[prost(uint32, tag = "2")]
+    pub draft_tokens: u32,
+    /// Rotated ring verify entry count (e.g., `10` for rotated ring verify `#120`, or `0`).
+    #[prost(uint32, tag = "3")]
+    pub ring_entries: u32,
+    /// Target hidden-state tap layer indices used by the speculative drafter.
+    #[prost(uint32, repeated, tag = "4")]
+    pub target_layer_ids: Vec<u32>,
+    /// Per-layer embedding storage backend: `"none"` (or `""`), `"uma"`, or `"ssd"`.
+    #[prost(string, tag = "5")]
+    pub ple_storage: String,
+    /// Optional unpadded valid vocabulary size (`0` means `vocab.vocabulary`).
+    #[prost(uint32, tag = "6")]
+    pub valid_vocabulary: u32,
+}
+
+impl SpeculativeContract {
+    /// Explicit disabled speculative contract (`method = "none"`).
+    pub fn none() -> Self {
+        Self {
+            method: "none".to_string(),
+            draft_tokens: 0,
+            ring_entries: 0,
+            target_layer_ids: Vec::new(),
+            ple_storage: "none".to_string(),
+            valid_vocabulary: 0,
+        }
+    }
+
+    /// Normalized method string (`""` -> `"none"`).
+    pub fn normalized_method(&self) -> &str {
+        if self.method.is_empty() {
+            "none"
+        } else {
+            self.method.as_str()
+        }
+    }
+
+    /// Normalized PLE storage string (`""` -> `"none"`).
+    pub fn normalized_ple_storage(&self) -> &str {
+        if self.ple_storage.is_empty() {
+            "none"
+        } else {
+            self.ple_storage.as_str()
+        }
+    }
+
+    /// Whether speculative decoding is enabled (`method != ""` and `method != "none"`).
+    pub fn is_enabled(&self) -> bool {
+        !matches!(self.method.as_str(), "" | "none")
+    }
+}
+
 #[derive(Clone, PartialEq, Message, Serialize)]
 pub struct ServingContract {
     #[prost(string, tag = "1")]
@@ -608,6 +667,8 @@ pub struct ServingContract {
     pub tensors: Vec<TensorDescriptor>,
     #[prost(message, repeated, tag = "22")]
     pub core_parameters: Vec<CoreParameterSpec>,
+    #[prost(message, optional, tag = "23")]
+    pub speculative: Option<SpeculativeContract>,
 }
 
 // ============================================================================

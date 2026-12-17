@@ -1,7 +1,7 @@
 //! Digest-verified `minijinja` chat-template renderer with exact message/prompt endpoint
 //! token-cut mapping (never splitting mid-BPE or mid-UTF-8).
 
-use minijinja::value::{from_args, ValueKind};
+use minijinja::value::{from_args, Kwargs, ValueKind};
 use minijinja::{context, Environment, Error, ErrorKind, State, Value};
 use serde::{Deserialize, Serialize};
 use superalloy_ingot::AuthorizedCore;
@@ -255,11 +255,90 @@ fn pycompat_unknown_method(
     Err(Error::from(ErrorKind::UnknownMethod))
 }
 
+/// Strip HuggingFace Transformers training-mask tags (`{% generation %}` / `{% endgeneration %}`,
+/// with optional `-` whitespace-control markers) which are no-ops during inference rendering.
+fn strip_hf_generation_tags(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(open_idx) = rest.find("{%") {
+        out.push_str(&rest[..open_idx]);
+        let after_open = &rest[open_idx + 2..];
+        if let Some(close_rel) = after_open.find("%}") {
+            let inner = after_open[..close_rel]
+                .trim_matches(|c: char| c.is_whitespace() || c == '-');
+            if inner == "generation" || inner == "endgeneration" {
+                rest = &after_open[close_rel + 2..];
+                continue;
+            }
+            out.push_str("{%");
+            out.push_str(&after_open[..close_rel + 2]);
+            rest = &after_open[close_rel + 2..];
+        } else {
+            out.push_str(&rest[open_idx..]);
+            rest = "";
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn build_jinja_env() -> Environment<'static> {
     let mut env = Environment::new();
     env.set_unknown_method_callback(pycompat_unknown_method);
     env.add_function("raise_exception", |msg: String| -> Result<String, Error> {
         Err(Error::new(ErrorKind::InvalidOperation, msg))
+    });
+    env.add_function("strftime_now", |_fmt: String| -> String {
+        "2026-12-16".to_string()
+    });
+    env.add_filter("tojson", |v: Value, kwargs: Kwargs| -> Result<String, Error> {
+        let indent: Option<usize> = kwargs.get("indent")?;
+        let _sort_keys: Option<bool> = kwargs.get("sort_keys")?;
+        let _separators: Option<Value> = kwargs.get("separators")?;
+        let _ensure_ascii: Option<bool> = kwargs.get("ensure_ascii")?;
+        kwargs.assert_all_used()?;
+        let jv: serde_json::Value = serde_json::to_value(&v).map_err(|e| {
+            Error::new(ErrorKind::InvalidOperation, format!("tojson failed: {e}"))
+        })?;
+        match indent {
+            Some(n) if n > 0 => serde_json::to_string_pretty(&jv),
+            _ => serde_json::to_string(&jv),
+        }
+        .map_err(|e| Error::new(ErrorKind::InvalidOperation, format!("tojson failed: {e}")))
+    });
+    env.add_filter("dictsort", |v: Value, kwargs: Kwargs| -> Result<Value, Error> {
+        let case_sensitive: bool = kwargs.get::<Option<bool>>("case_sensitive")?.unwrap_or(false);
+        let by: String = kwargs
+            .get::<Option<String>>("by")?
+            .unwrap_or_else(|| "key".to_string());
+        let reverse: bool = kwargs.get::<Option<bool>>("reverse")?.unwrap_or(false);
+        kwargs.assert_all_used()?;
+        if v.kind() != ValueKind::Map {
+            return Err(Error::new(
+                ErrorKind::InvalidOperation,
+                "dictsort expects a mapping",
+            ));
+        }
+        let mut pairs: Vec<(Value, Value)> = Vec::new();
+        for k in v.try_iter()? {
+            let val = v.get_item(&k)?;
+            pairs.push((k, val));
+        }
+        pairs.sort_by(|a, b| {
+            let (lhs, rhs) = if by == "value" {
+                (a.1.to_string(), b.1.to_string())
+            } else {
+                (a.0.to_string(), b.0.to_string())
+            };
+            let ord = if case_sensitive {
+                lhs.cmp(&rhs)
+            } else {
+                lhs.to_lowercase().cmp(&rhs.to_lowercase())
+            };
+            if reverse { ord.reverse() } else { ord }
+        });
+        let out: Vec<Value> = pairs.into_iter().map(|(k, val)| Value::from(vec![k, val])).collect();
+        Ok(Value::from(out))
     });
     env
 }
@@ -273,6 +352,8 @@ pub struct ChatMessage {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<serde_json::Value>,
 }
 
 /// Exact token cut marking a completed message or prompt endpoint for prefix checkpoint retention.
@@ -314,12 +395,13 @@ impl ChatTemplate {
     }
 
     pub fn new(source: String) -> Result<Self, ForgeError> {
+        let normalized = strip_hf_generation_tags(&source);
         // Validate template compiles upfront at load time.
         let mut env = build_jinja_env();
-        env.add_template("chat", &source).map_err(|e| {
+        env.add_template("chat", &normalized).map_err(|e| {
             ForgeError::Frontend(format!("invalid chat template: {e}"))
         })?;
-        Ok(Self { source })
+        Ok(Self { source: normalized })
     }
 
     pub fn render(
@@ -433,23 +515,64 @@ mod tests {
                 content: "  Explain 2+2  ".into(),
                 name: None,
                 tool_call_id: None,
+                tool_calls: None,
             },
             ChatMessage {
                 role: "assistant".into(),
                 content: "<think>\n2+2 is 4\n</think>\n\nIt equals 4.".into(),
                 name: None,
                 tool_call_id: None,
+                tool_calls: None,
             },
             ChatMessage {
                 role: "user".into(),
                 content: "And 3+3?".into(),
                 name: None,
                 tool_call_id: None,
+                tool_calls: None,
             },
         ];
         let rendered = tmpl.render(&msgs, None, true).expect("render hf template");
         assert!(rendered.contains("<|im_start|>user\nExplain 2+2<|im_end|>\n"));
         assert!(rendered.contains("<think>\n2+2 is 4\n</think>\n\nIt equals 4.<|im_end|>\n"));
         assert!(rendered.ends_with("<|im_start|>assistant\n"));
+    }
+
+    #[test]
+    fn hf_chat_template_tojson_kwargs_dictsort_and_generation_tags() {
+        let tmpl_src = r#"{%- if tools -%}
+TOOLS={{ tools | tojson(sort_keys=true, separators=(",", ":")) }}
+{%- endif -%}
+{%- for m in messages -%}
+{%- generation -%}{{ m.role }}:{{ m.content }}{%- if m.tool_calls -%}[{%- for tc in m.tool_calls -%}{% for k, v in tc.function.arguments | dictsort(case_sensitive=true) %}{{ k }}={{ v | tojson(separators=(",", ":")) }};{% endfor %}{%- endfor -%}]{%- endif -%}{%- endgeneration -%}
+{%- endfor -%}"#;
+        let tmpl = ChatTemplate::new(tmpl_src.to_string()).expect("compile template");
+        let tools = serde_json::json!([{
+            "type": "function",
+            "function": {"name": "get_weather", "parameters": {"type": "object"}}
+        }]);
+        let msgs = vec![
+            ChatMessage {
+                role: "user".into(),
+                content: "weather?".into(),
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+            },
+            ChatMessage {
+                role: "assistant".into(),
+                content: String::new(),
+                name: None,
+                tool_call_id: None,
+                tool_calls: Some(serde_json::json!([{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "get_weather", "arguments": {"unit": "c", "city": "Paris"}}
+                }])),
+            },
+        ];
+        let out = tmpl.render(&msgs, Some(&tools), true).expect("render with tools");
+        assert!(out.contains(r#"TOOLS=[{"function":{"name":"get_weather","parameters":{"type":"object"}},"type":"function"}]"#));
+        assert!(out.contains(r#"assistant:[city="Paris";unit="c";]"#));
     }
 }

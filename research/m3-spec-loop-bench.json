@@ -1,0 +1,32 @@
+{
+  "benchmark": "m3_spec_loop_bench",
+  "mode": "full",
+  "device": {
+    "name": "Apple M5 Pro",
+    "supports_metal4": true,
+    "supports_apple10_nax": true,
+    "recommended_max_working_set_bytes": 55662788608,
+    "timestamp_frequency_hz": 24000000
+  },
+  "warmup": 5,
+  "iters": 20,
+  "uma_roofline_gbps": 297.900,
+  "summary_peaks": {
+    "moe_nvfp4_w4a16_decode_gbps": 357.381,
+    "meets_240_gbps_gate": true
+  },
+  "rows": [
+    {"kind":"moe_nvfp4_decode","kernel":"moe_nvfp4_w4a16_decode_bm1","detail":"Inkling2_w13_E32_k6_N4608_K2304","B":1,"N":4608,"K":2304,"layers":1,"median_us":122.487,"per_layer_us":122.487,"eff_gbps":293.476,"pct_uma_roofline":98.515,"bytes_moved":35947008},
+    {"kind":"moe_nvfp4_decode","kernel":"moe_nvfp4_w4a16_decode_bm1","detail":"Qwen4_NVFP4_E64_k8_N2048_K2048","B":1,"N":2048,"K":2048,"layers":1,"median_us":53.008,"per_layer_us":53.008,"eff_gbps":357.381,"pct_uma_roofline":119.967,"bytes_moved":18944000},
+    {"kind":"moe_nvfp4_decode","kernel":"moe_nvfp4_w4a16_decode_bm1","detail":"Inkling2_w2_E32_k6_N2304_K2304","B":1,"N":2304,"K":2304,"layers":1,"median_us":59.732,"per_layer_us":59.732,"eff_gbps":300.942,"pct_uma_roofline":101.021,"bytes_moved":17975808},
+    {"kind":"moe_nvfp4_decode","kernel":"moe_nvfp4_w4a16_decode_bm1","detail":"Qwen4_NVFP4_E64_k8_N4096_K2048","B":1,"N":4096,"K":2048,"layers":1,"median_us":121.336,"per_layer_us":121.336,"eff_gbps":312.223,"pct_uma_roofline":104.808,"bytes_moved":37883904},
+    {"kind":"loop_op","kernel":"attn_res_mix_bf16","detail":"M=1,S=12","B":1,"N":2304,"K":12,"layers":12,"median_us":33.503,"per_layer_us":2.792,"eff_gbps":26.408,"pct_uma_roofline":8.865,"bytes_moved":884736},
+    {"kind":"loop_op","kernel":"sconv_step_bf16","detail":"B=1,T=8,dyn","B":1,"N":2304,"K":4,"layers":12,"median_us":15.411,"per_layer_us":1.284,"eff_gbps":193.751,"pct_uma_roofline":65.039,"bytes_moved":2985984},
+    {"kind":"loop_op","kernel":"loop_controller_gate_bf16","detail":"M=1,rank=128","B":1,"N":2304,"K":128,"layers":12,"median_us":50.672,"per_layer_us":4.223,"eff_gbps":287.000,"pct_uma_roofline":96.341,"bytes_moved":14542848},
+    {"kind":"ring_verify_3launch","kernel":"ring_verify_accept+commit+rollback","detail":"B=1,K=7,V=200058","B":1,"N":200058,"K":7,"layers":1,"median_us":327.674,"per_layer_us":327.674,"eff_gbps":12.211,"pct_uma_roofline":4.099,"bytes_moved":4001160},
+    {"kind":"ring_verify_3launch","kernel":"ring_verify_accept+commit+rollback","detail":"B=4,K=7,V=200058","B":4,"N":200058,"K":7,"layers":1,"median_us":560.438,"per_layer_us":560.438,"eff_gbps":28.557,"pct_uma_roofline":9.586,"bytes_moved":16004640},
+    {"kind":"dflash2_draft","kernel":"dflash2_ctx+embed_norm+shortlist","detail":"B=1,blk=8,L=4,H=2304,R=256","B":1,"N":2304,"K":256,"layers":1,"median_us":23.836,"per_layer_us":23.836,"eff_gbps":7.561,"pct_uma_roofline":2.538,"bytes_moved":180224},
+    {"kind":"mtp_dspark","kernel":"mtp_fuse_embed_hidden_bf16","detail":"Qwen4,B=1,H=2048","B":1,"N":2048,"K":2048,"layers":1,"median_us":43.003,"per_layer_us":43.003,"eff_gbps":390.811,"pct_uma_roofline":131.189,"bytes_moved":16805888},
+    {"kind":"mtp_dspark","kernel":"dspark_markov_step_bf16","detail":"Inkling2,B=1,H=2304,R=256,blk=8","B":1,"N":256,"K":2304,"layers":1,"median_us":144.253,"per_layer_us":144.253,"eff_gbps":9.196,"pct_uma_roofline":3.087,"bytes_moved":1326592}
+  ]
+}

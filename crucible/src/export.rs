@@ -19,16 +19,17 @@ use superalloy_ingot::proto::{
     InputIndexing, PagePlane, PayloadDescriptor, PayloadRole, PayloadSlice, PayloadUse,
     ProgramKind, PublisherMetadata, RankBody, ReasoningParser, ReasoningParserKind, RelocationKind,
     SamplingFloatRange, SamplingIntRange, SamplingRanges, ScalePlaneDescriptor, ServingContract,
-    StartupTuningProgram, StateAccess, StateAccessKind, StateRegion, StorageClass, TensorDType,
-    TensorDescriptor, ToolParser, ToolParserKind, TunedBinding, TypedRelocation, ValueBinding,
-    ValueSource, VisionCapacity, VocabContract,
+    SpeculativeContract, StartupTuningProgram, StateAccess, StateAccessKind, StateRegion,
+    StorageClass, TensorDType, TensorDescriptor, ToolParser, ToolParserKind, TunedBinding,
+    TypedRelocation, ValueBinding, ValueSource, VisionCapacity, VocabContract,
 };
 use superalloy_ingot::{
     build_inspect_report, cache_geometry_fingerprint, encode_executable, key_fingerprint,
     resolve_completion_token_capacity, sha256_bytes, sign_protected_core,
     verify_and_decode_executable, write_directory_ingot, write_packed_ingot, ContainerForm,
     CoreClaim, IngotContainer, NamedPayload, PreparedContract, PublisherProfile,
-    PublisherTrustStore, VerifiedCore, INGOT_ALIGNMENT, SUPPORTED_PAYLOAD_FORMAT_VERSION,
+    PublisherTrustStore, SpeculativeInspect, VerifiedCore, INGOT_ALIGNMENT,
+    SUPPORTED_PAYLOAD_FORMAT_VERSION,
 };
 
 use crate::error::CrucibleError;
@@ -178,6 +179,35 @@ pub fn export_ingot_native(
     program_bundle_json: Option<&str>,
     frontend_assets: Option<&BTreeMap<String, Vec<u8>>>,
 ) -> Result<ExportIngotReport, CrucibleError> {
+    export_ingot_native_with_speculative(
+        contract_json,
+        payloads,
+        archive_path,
+        output_path,
+        output_format,
+        signing_key_hex,
+        publisher_id,
+        program_bundle_json,
+        frontend_assets,
+        None,
+    )
+}
+
+/// Export a validated, signed 16 KiB-aligned `ingot` container with an optional explicit
+/// [`SpeculativeContract`] JSON override (backward-compatible extension of `export_ingot_native`).
+#[allow(clippy::too_many_arguments)]
+pub fn export_ingot_native_with_speculative(
+    contract_json: &str,
+    payloads: &BTreeMap<String, Vec<u8>>,
+    archive_path: Option<&Path>,
+    output_path: &Path,
+    output_format: &str,
+    signing_key_hex: Option<&str>,
+    publisher_id: Option<&str>,
+    program_bundle_json: Option<&str>,
+    frontend_assets: Option<&BTreeMap<String, Vec<u8>>>,
+    speculative_json: Option<&str>,
+) -> Result<ExportIngotReport, CrucibleError> {
     let form = match output_format.trim().to_ascii_lowercase().as_str() {
         "directory" | "dir" => ContainerForm::Directory,
         "packed" | "file" => ContainerForm::Packed,
@@ -211,8 +241,28 @@ pub fn export_ingot_native(
         }
     }
 
-    let (serving, allocations, initializers, meta) =
+    let (mut serving, allocations, initializers, meta) =
         parse_contract_and_rank(obj, payloads, &name_to_pid)?;
+
+    if let Some(spec_str) = speculative_json.map(str::trim).filter(|s| !s.is_empty()) {
+        let parsed = if spec_str.starts_with('{') {
+            let val: Value = serde_json::from_str(spec_str)?;
+            let sobj = val.as_object().ok_or_else(|| {
+                CrucibleError::Contract("speculative JSON must be an object".to_string())
+            })?;
+            parse_speculative(sobj)?
+        } else {
+            SpeculativeContract {
+                method: spec_str.to_string(),
+                draft_tokens: 0,
+                ring_entries: 0,
+                target_layer_ids: Vec::new(),
+                ple_storage: "none".to_string(),
+                valid_vocabulary: 0,
+            }
+        };
+        serving.speculative = Some(parsed);
+    }
 
     // Strictly validate via `superalloy-ingot`'s PreparedContract::validate().
     let prepared = PreparedContract::new(serving.clone(), allocations.clone(), initializers.clone());
@@ -729,6 +779,7 @@ pub fn verify_ingot_native(
             "continuation_row_bytes": cont.row_bytes,
             "state_rows_per_request": cont.state_rows_per_request,
             "program_counts_by_kind": program_counts,
+            "speculative": SpeculativeInspect::from_contract(serving.speculative.as_ref()),
             "ranks": ranks_json,
         }));
     }
@@ -839,6 +890,23 @@ fn parse_contract_and_rank(
     let startup_tuning = parse_vec_opt(obj, "startup_tuning", parse_startup_tuning)?;
     let tensors = parse_vec_opt(obj, "tensors", parse_tensor_descriptor)?;
     let core_parameters = parse_vec_opt(obj, "core_parameters", parse_core_parameter)?;
+    let speculative = match obj.get("speculative") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(sobj)) => Some(parse_speculative(sobj)?),
+        Some(Value::String(method)) => Some(SpeculativeContract {
+            method: method.clone(),
+            draft_tokens: 0,
+            ring_entries: 0,
+            target_layer_ids: Vec::new(),
+            ple_storage: "none".to_string(),
+            valid_vocabulary: 0,
+        }),
+        Some(_) => {
+            return Err(CrucibleError::Contract(
+                "speculative field must be a JSON object or method string".to_string(),
+            ));
+        }
+    };
 
     // Parse allocations (if supplied) or synthesize canonical allocations from payloads + cache geometry.
     let mut allocations = Vec::new();
@@ -1010,6 +1078,7 @@ fn parse_contract_and_rank(
         startup_tuning,
         tensors,
         core_parameters,
+        speculative,
     };
 
     Ok((serving, allocations, initializers, meta))
@@ -1583,6 +1652,25 @@ fn parse_core_parameter(
         max_value,
         affects_prefix_cache,
         parameter_index,
+    })
+}
+
+fn parse_speculative(
+    obj: &serde_json::Map<String, Value>,
+) -> Result<SpeculativeContract, CrucibleError> {
+    let method = opt_str(obj, "method").unwrap_or_else(|| "none".to_string());
+    let draft_tokens = opt_u64(obj, "draft_tokens")?.unwrap_or(0) as u32;
+    let ring_entries = opt_u64(obj, "ring_entries")?.unwrap_or(0) as u32;
+    let target_layer_ids = parse_u32_vec(obj, "target_layer_ids")?;
+    let ple_storage = opt_str(obj, "ple_storage").unwrap_or_else(|| "none".to_string());
+    let valid_vocabulary = opt_u64(obj, "valid_vocabulary")?.unwrap_or(0) as u32;
+    Ok(SpeculativeContract {
+        method,
+        draft_tokens,
+        ring_entries,
+        target_layer_ids,
+        ple_storage,
+        valid_vocabulary,
     })
 }
 

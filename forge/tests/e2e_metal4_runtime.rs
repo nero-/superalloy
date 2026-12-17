@@ -498,6 +498,7 @@ fn build_real_metal4_ingot(
             affects_prefix_cache: true,
             parameter_index: 0,
         }],
+        speculative: None,
     };
 
     let allocations = vec![
@@ -1256,12 +1257,14 @@ fn frontend_utf8_retraction_free_streaming_reasoning_tools_stops_and_grammar() {
                     content: "sys".into(),
                     name: None,
                     tool_call_id: None,
+                    tool_calls: None,
                 },
                 ChatMessage {
                     role: "user".into(),
                     content: "hi".into(),
                     name: None,
                     tool_call_id: None,
+                    tool_calls: None,
                 },
             ],
             None,
@@ -1835,4 +1838,855 @@ async fn e2e_real_metal4_http_sse_ws_grammar_poison_and_drain() {
         t0.elapsed() < Duration::from_secs(5),
         "shutdown drain must complete within 5 s"
     );
+}
+
+/// Real MSL 4.1 speculative multi-token kernel fixture for M3 E2E verification.
+const TEST_SPECULATIVE_MSL: &str = r#"
+#include <metal_stdlib>
+using namespace metal;
+
+kernel void spec_prefill_step(
+    device const uint* token_script [[buffer(0)]],
+    device const int* frame_index_buf [[buffer(1)]],
+    device const long* submission_seq_buf [[buffer(2)]],
+    device const int* request_slots [[buffer(3)]],
+    device const long* request_gens [[buffer(4)]],
+    device long* completion_records [[buffer(5)]],
+    device uint* scratch_buf [[buffer(6)]],
+    device ulong* step_counters [[buffer(7)]],
+    uint tid [[thread_position_in_grid]])
+{
+    const uint C = 4u;
+    const uint T = 8u;
+    const uint STRIDE = 16u + T;
+    if (tid >= C) return;
+
+    scratch_buf[tid] = tid + 1u;
+    int frame = frame_index_buf[0] & 1;
+    long seq = submission_seq_buf[0];
+    int slot = request_slots[tid];
+    long gen = request_gens[tid];
+
+    uint base = (uint(frame) * C + tid) * STRIDE;
+    for (uint i = 0; i < STRIDE; ++i) {
+        completion_records[base + i] = 0;
+    }
+    if (slot <= 0) {
+        completion_records[base + 5] = 0;
+        completion_records[base + 12] = -1;
+        completion_records[base + 13] = -1;
+        return;
+    }
+
+    uint script_len = token_script[0];
+    if (step_counters[C + tid] != ulong(gen)) {
+        step_counters[tid] = 0;
+        step_counters[C + tid] = ulong(gen);
+    }
+    ulong counter = step_counters[tid];
+    uint tok = token_script[1u + uint(counter % max(script_len, 1u))];
+    counter += 1;
+    step_counters[tid] = counter;
+
+    completion_records[base + 0] = gen;
+    completion_records[base + 1] = seq;
+    completion_records[base + 2] = long(counter);
+    completion_records[base + 3] = long(counter);
+    completion_records[base + 4] = long(tok);
+    completion_records[base + 5] = 1; // Running
+    completion_records[base + 6] = 0;
+    completion_records[base + 7] = 0;
+    completion_records[base + 8] = 1; // emitted_count
+    completion_records[base + 9] = 0; // offered_drafts
+    completion_records[base + 10] = 0; // accepted_drafts
+    completion_records[base + 11] = 0;
+    completion_records[base + 12] = -1;
+    completion_records[base + 13] = -1;
+    completion_records[base + 14] = 0;
+    completion_records[base + 15] = 1; // verification_width
+    completion_records[base + 16] = long(tok);
+    for (uint k = 1; k < T; ++k) {
+        completion_records[base + 16 + k] = -1;
+    }
+}
+
+kernel void spec_verify_step(
+    device const uint* token_script [[buffer(0)]],
+    device const int* frame_index_buf [[buffer(1)]],
+    device const long* submission_seq_buf [[buffer(2)]],
+    device const int* request_slots [[buffer(3)]],
+    device const long* request_gens [[buffer(4)]],
+    device long* completion_records [[buffer(5)]],
+    device uint* scratch_buf [[buffer(6)]],
+    device ulong* step_counters [[buffer(7)]],
+    device const int* spec_limits [[buffer(8)]],
+    uint tid [[thread_position_in_grid]])
+{
+    const uint C = 4u;
+    const uint T = 8u;
+    const uint STRIDE = 16u + T;
+    if (tid >= C) return;
+
+    scratch_buf[tid] = tid + 100u;
+    int frame = frame_index_buf[0] & 1;
+    long seq = submission_seq_buf[0];
+    int slot = request_slots[tid];
+    long gen = request_gens[tid];
+
+    uint base = (uint(frame) * C + tid) * STRIDE;
+    for (uint i = 0; i < STRIDE; ++i) {
+        completion_records[base + i] = 0;
+    }
+    if (slot <= 0) {
+        completion_records[base + 5] = 0;
+        completion_records[base + 12] = -1;
+        completion_records[base + 13] = -1;
+        return;
+    }
+
+    uint script_len = token_script[0];
+    if (step_counters[C + tid] != ulong(gen)) {
+        step_counters[tid] = 0;
+        step_counters[C + tid] = ulong(gen);
+    }
+    ulong counter = step_counters[tid];
+
+    int raw_lim = spec_limits[tid];
+    uint width = uint(clamp(raw_lim, 1, 4));
+    uint remaining = (ulong(script_len) > counter) ? uint(ulong(script_len) - counter) : 1u;
+    // Emit up to `width` tokens (including any EOS + trailing token so host EOS-trimming is proven!).
+    uint emit_n = min(width, remaining);
+    uint last_tok = 0u;
+    for (uint k = 0; k < T; ++k) {
+        if (k < emit_n) {
+            uint tok = token_script[1u + uint(counter + ulong(k))];
+            completion_records[base + 16 + k] = long(tok);
+            last_tok = tok;
+        } else {
+            completion_records[base + 16 + k] = -1;
+        }
+    }
+    counter += ulong(emit_n);
+    step_counters[tid] = counter;
+
+    long offered = long(width > 0u ? (width - 1u) : 0u);
+    long accepted = long(emit_n > 0u ? (emit_n - 1u) : 0u);
+    if (accepted > offered) accepted = offered;
+    long status = (counter >= ulong(script_len)) ? 2 : 1;
+
+    completion_records[base + 0] = gen;
+    completion_records[base + 1] = seq;
+    completion_records[base + 2] = long(counter);
+    completion_records[base + 3] = long(counter);
+    completion_records[base + 4] = long(last_tok);
+    completion_records[base + 5] = status;
+    completion_records[base + 6] = 0;
+    completion_records[base + 7] = 0;
+    completion_records[base + 8] = long(emit_n);
+    completion_records[base + 9] = offered;
+    completion_records[base + 10] = accepted;
+    completion_records[base + 11] = 0;
+    completion_records[base + 12] = -1;
+    completion_records[base + 13] = -1;
+    completion_records[base + 14] = 0;
+    completion_records[base + 15] = long(width);
+}
+"#;
+
+fn parse_prometheus_metric(body: &str, name: &str) -> Option<u64> {
+    for line in body.lines() {
+        if let Some(rest) = line.strip_prefix(name) {
+            if let Some(val_str) = rest.strip_prefix(' ') {
+                if let Ok(v) = val_str.trim().parse::<u64>() {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[tokio::test]
+async fn e2e_metal4_speculative_multi_token_eos_trim_and_metrics() {
+    let dir = temp_dir("e2e_speculative");
+    let _c = TempCleanup(dir.clone());
+
+    // Script: "SpecOK!" followed by EOS (256) followed by trailing junk "JUNK" that MUST be trimmed!
+    let mut script_tokens: Vec<u32> = b"SpecOK!".iter().map(|&b| u32::from(b)).collect();
+    script_tokens.push(256); // EOS
+    script_tokens.extend(b"JUNK".iter().map(|&b| u32::from(b)));
+
+    // 1. Compile real MSL 4.1 archive.
+    let dev = Device::open(0).expect("Metal 4 device required on M5 Pro");
+    let comp = dev.create_compiler(true).expect("create compiler");
+    let lib = comp
+        .compile_library(TEST_SPECULATIVE_MSL, None)
+        .expect("compile speculative MSL 4.1");
+    let _p0 = comp
+        .build_pipeline(&lib, "spec_prefill_step", "spec_prefill_step", 0, false)
+        .expect("build spec_prefill_step");
+    let _p1 = comp
+        .build_pipeline(&lib, "spec_verify_step", "spec_verify_step", 0, false)
+        .expect("build spec_verify_step");
+    let archive_tmp = dir.join("spec.mtl4archive");
+    comp.flush_archive(&archive_tmp).expect("flush archive");
+    let archive_bytes = fs::read(&archive_tmp).expect("read archive");
+
+    // 2. Pack scripted tokens into 16 KiB-aligned weight buffer.
+    let mut weight_buf = vec![0u8; 16_384];
+    weight_buf[0..4].copy_from_slice(&(script_tokens.len() as u32).to_le_bytes());
+    for (i, &tok) in script_tokens.iter().enumerate() {
+        let off = 4 + i * 4;
+        weight_buf[off..off + 4].copy_from_slice(&tok.to_le_bytes());
+    }
+    let weight_id = sha256_bytes(&weight_buf);
+    let enc_archive =
+        encode_executable(1, ExecutableKind::Mtl4Archive, &archive_bytes).expect("encode archive");
+
+    let prefill_bindings = vec![
+        SymbolicArg::BufferOffset { slot: 0, allocation_id: 1, byte_offset: 0 },
+        SymbolicArg::BufferOffset { slot: 1, allocation_id: 2, byte_offset: 0 },
+        SymbolicArg::BufferOffset { slot: 2, allocation_id: 3, byte_offset: 0 },
+        SymbolicArg::BufferOffset { slot: 3, allocation_id: 4, byte_offset: 0 },
+        SymbolicArg::BufferOffset { slot: 4, allocation_id: 5, byte_offset: 0 },
+        SymbolicArg::BufferOffset { slot: 5, allocation_id: 6, byte_offset: 0 },
+        SymbolicArg::BufferOffset { slot: 6, allocation_id: 7, byte_offset: 0 },
+        SymbolicArg::BufferOffset { slot: 7, allocation_id: 8, byte_offset: 0 },
+    ];
+    let mut spec_bindings = prefill_bindings.clone();
+    spec_bindings.push(SymbolicArg::BufferOffset {
+        slot: 8,
+        allocation_id: 12,
+        byte_offset: 0,
+    });
+
+    let bundle = SerializedProgramBundle {
+        version: PROGRAM_BUNDLE_VERSION,
+        pipelines: vec![
+            PipelineSpec {
+                fn_name: "spec_prefill_step".to_string(),
+                archive_label: "spec_prefill_step".to_string(),
+                req_threads_x: 0,
+                support_icb: false,
+            },
+            PipelineSpec {
+                fn_name: "spec_verify_step".to_string(),
+                archive_label: "spec_verify_step".to_string(),
+                req_threads_x: 0,
+                support_icb: false,
+            },
+        ],
+        programs: vec![
+            SerializedProgram {
+                name: "terminal_prefill_256".to_string(),
+                ops: vec![SymbolicOp::ComputeDispatch {
+                    pipeline_idx: 0,
+                    grid: [1, 1, 1],
+                    tg: [4, 1, 1],
+                    tg_mem_bytes: 0,
+                    barrier_before: 0,
+                    bindings: prefill_bindings.clone(),
+                }],
+            },
+            SerializedProgram {
+                name: "decode_b4".to_string(),
+                ops: vec![SymbolicOp::ComputeDispatch {
+                    pipeline_idx: 0,
+                    grid: [1, 1, 1],
+                    tg: [4, 1, 1],
+                    tg_mem_bytes: 0,
+                    barrier_before: 0,
+                    bindings: prefill_bindings,
+                }],
+            },
+            SerializedProgram {
+                name: "speculative_b4_k3".to_string(),
+                ops: vec![SymbolicOp::ComputeDispatch {
+                    pipeline_idx: 1,
+                    grid: [1, 1, 1],
+                    tg: [4, 1, 1],
+                    tg_mem_bytes: 0,
+                    barrier_before: 0,
+                    bindings: spec_bindings,
+                }],
+            },
+        ],
+    };
+    let enc_prog = encode_executable(2, ExecutableKind::Program, &bundle.to_bytes().unwrap())
+        .expect("encode bundle");
+
+    let common_inputs = vec![
+        ValueBinding {
+            allocation_id: 2,
+            byte_offset: 0,
+            source: ValueSource::FrameIndex as i32,
+            indexing: InputIndexing::Scalar as i32,
+            value_offset: 0,
+            padding: 0,
+            core_parameter_index: 0,
+        },
+        ValueBinding {
+            allocation_id: 3,
+            byte_offset: 0,
+            source: ValueSource::SubmissionSequence as i32,
+            indexing: InputIndexing::Scalar as i32,
+            value_offset: 0,
+            padding: 0,
+            core_parameter_index: 0,
+        },
+        ValueBinding {
+            allocation_id: 4,
+            byte_offset: 0,
+            source: ValueSource::RequestSlot as i32,
+            indexing: InputIndexing::ActiveRow as i32,
+            value_offset: 0,
+            padding: 0,
+            core_parameter_index: 0,
+        },
+        ValueBinding {
+            allocation_id: 5,
+            byte_offset: 0,
+            source: ValueSource::RequestGeneration as i32,
+            indexing: InputIndexing::ActiveRow as i32,
+            value_offset: 0,
+            padding: 0,
+            core_parameter_index: 0,
+        },
+    ];
+    let mut spec_inputs = common_inputs.clone();
+    spec_inputs.push(ValueBinding {
+        allocation_id: 12,
+        byte_offset: 0,
+        source: ValueSource::SpeculativePrefixLimit as i32,
+        indexing: InputIndexing::ActiveRow as i32,
+        value_offset: 0,
+        padding: 0,
+        core_parameter_index: 0,
+    });
+
+    let serving = ServingContract {
+        model_id: "org/synthetic-speculative-test".to_string(),
+        identity: "synthetic-speculative-v1".to_string(),
+        execution_abi: 6,
+        model_contract_version: 3,
+        payload_format_version: SUPPORTED_PAYLOAD_FORMAT_VERSION,
+        vocab: Some(VocabContract {
+            vocabulary: 512,
+            input_vocabulary: 512,
+            eos_token_ids: vec![256],
+            rejected_tokens: vec![],
+        }),
+        sampling_defaults: Some(DefaultSamplingParameters {
+            seed: Some(42),
+            temperature: 0.7,
+            top_k: 40,
+            top_p: 0.95,
+            min_p: 0.0,
+            repetition_penalty: 1.0,
+            presence_penalty: 0.0,
+            frequency_penalty: 0.0,
+            ranges: None,
+        }),
+        vision: Some(VisionCapacity::text_only()),
+        frontend: Some(FrontendContract {
+            tools: None,
+            reasoning: None,
+            image_preprocessor: None,
+            image_layout: None,
+            position_dimensions: 1,
+            assistant_marker: "<|im_start|>assistant\n".to_string(),
+            message_end_markers: vec!["<|im_end|>".to_string()],
+        }),
+        cache_geometry: Some(CacheGeometry {
+            page_tokens: 64,
+            planes: vec![
+                PagePlane {
+                    name: "kv.layer0.k".to_string(),
+                    unit_bytes: 4096,
+                },
+                PagePlane {
+                    name: "kv.layer0.v".to_string(),
+                    unit_bytes: 4096,
+                },
+            ],
+            row_plane_name: "continuation.rows".to_string(),
+            row_bytes: 1024,
+        }),
+        continuation: Some(ContinuationLayout {
+            row_bytes: 1024,
+            regions: vec![StateRegion {
+                name: "final_hidden".to_string(),
+                offset_bytes: 0,
+                size_bytes: 1024,
+            }],
+            state_rows_per_request: 1,
+        }),
+        max_active: 4,
+        max_sequence_tokens: 4096,
+        prefill_chunk_size: 256,
+        page_tokens: 64,
+        completion_token_capacity: 8,
+        reserve_bytes: Some(64 * 1024 * 1024),
+        embedding_tables: vec![],
+        graphs: vec![
+            GraphContract {
+                name: "terminal_prefill_256".to_string(),
+                kind: ProgramKind::TerminalPrefill as i32,
+                batch_capacity: 1,
+                token_capacity: 256,
+                prefill_capacity: 0,
+                draft_tokens: None,
+                verify_tokens: None,
+                packed_token_capacity: 0,
+                state_rows_per_request: 1,
+                inputs: common_inputs.clone(),
+                state: vec![],
+                draft_cursor: None,
+                embedding_tables: vec![],
+                tuned_bindings: vec![],
+                arg_bindings: vec![],
+            },
+            GraphContract {
+                name: "decode_b4".to_string(),
+                kind: ProgramKind::Decode as i32,
+                batch_capacity: 4,
+                token_capacity: 1,
+                prefill_capacity: 0,
+                draft_tokens: None,
+                verify_tokens: None,
+                packed_token_capacity: 0,
+                state_rows_per_request: 1,
+                inputs: common_inputs,
+                state: vec![],
+                draft_cursor: None,
+                embedding_tables: vec![],
+                tuned_bindings: vec![],
+                arg_bindings: vec![],
+            },
+            GraphContract {
+                name: "speculative_b4_k3".to_string(),
+                kind: ProgramKind::Speculative as i32,
+                batch_capacity: 4,
+                token_capacity: 4,
+                prefill_capacity: 0,
+                draft_tokens: Some(3),
+                verify_tokens: Some(4),
+                packed_token_capacity: 16,
+                state_rows_per_request: 1,
+                inputs: spec_inputs,
+                state: vec![],
+                draft_cursor: None,
+                embedding_tables: vec![],
+                tuned_bindings: vec![],
+                arg_bindings: vec![],
+            },
+        ],
+        startup_tuning: vec![],
+        tensors: vec![],
+        core_parameters: vec![],
+        speculative: Some(SpeculativeContract {
+            method: "dflash2".to_string(),
+            draft_tokens: 3,
+            ring_entries: 10,
+            target_layer_ids: vec![2, 6],
+            ple_storage: "none".to_string(),
+            valid_vocabulary: 512,
+        }),
+    };
+
+    let allocations = vec![
+        Allocation {
+            id: 1,
+            name: "weights.script".to_string(),
+            storage_class: StorageClass::PersistentWeights as i32,
+            nbytes: 16_384,
+            alignment: 16_384,
+            sizing: None,
+            relocations: vec![],
+        },
+        Allocation {
+            id: 2,
+            name: ALLOC_FRAME_INDEX.to_string(),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 256,
+            alignment: 256,
+            sizing: None,
+            relocations: vec![],
+        },
+        Allocation {
+            id: 3,
+            name: ALLOC_SUBMISSION_SEQUENCE.to_string(),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 256,
+            alignment: 256,
+            sizing: None,
+            relocations: vec![],
+        },
+        Allocation {
+            id: 4,
+            name: "inputs.request_slots".to_string(),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 256,
+            alignment: 256,
+            sizing: None,
+            relocations: vec![],
+        },
+        Allocation {
+            id: 5,
+            name: "inputs.request_gens".to_string(),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 256,
+            alignment: 256,
+            sizing: None,
+            relocations: vec![],
+        },
+        Allocation {
+            id: 6,
+            name: ALLOC_COMPLETION_RECORDS.to_string(),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 4096,
+            alignment: 256,
+            sizing: None,
+            relocations: vec![],
+        },
+        Allocation {
+            id: 7,
+            name: "scratch.main".to_string(),
+            storage_class: StorageClass::ScratchArena as i32,
+            nbytes: 16_384,
+            alignment: 256,
+            sizing: None,
+            relocations: vec![],
+        },
+        Allocation {
+            id: 8,
+            name: "retained.step_counters".to_string(),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 1024,
+            alignment: 256,
+            sizing: None,
+            relocations: vec![],
+        },
+        Allocation {
+            id: 9,
+            name: "continuation.rows".to_string(),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 0,
+            alignment: 256,
+            sizing: Some(DynamicSizing {
+                group: DynamicCapacityGroup::StateRows as i32,
+                unit_bytes: 1024,
+                maximum: 64,
+            }),
+            relocations: vec![],
+        },
+        Allocation {
+            id: 10,
+            name: "kv.layer0.k".to_string(),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 0,
+            alignment: 16_384,
+            sizing: Some(DynamicSizing {
+                group: DynamicCapacityGroup::KvPages as i32,
+                unit_bytes: 4096,
+                maximum: 256,
+            }),
+            relocations: vec![],
+        },
+        Allocation {
+            id: 11,
+            name: "kv.layer0.v".to_string(),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 0,
+            alignment: 16_384,
+            sizing: Some(DynamicSizing {
+                group: DynamicCapacityGroup::KvPages as i32,
+                unit_bytes: 4096,
+                maximum: 256,
+            }),
+            relocations: vec![],
+        },
+        Allocation {
+            id: 12,
+            name: "inputs.spec_prefix_limit".to_string(),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 256,
+            alignment: 256,
+            sizing: None,
+            relocations: vec![],
+        },
+    ];
+
+    let initializers = vec![Initializer {
+        allocation_id: 1,
+        destination_offset: 0,
+        source: Some(PayloadUse {
+            slice: Some(PayloadSlice {
+                payload_id: weight_id.to_vec(),
+                offset: 0,
+                nbytes: 16_384,
+            }),
+            role: PayloadRole::Weights as i32,
+        }),
+    }];
+
+    let rank_body = RankBody {
+        rank: 0,
+        deployment_id: "apple10-spec-tp1".to_string(),
+        allocations,
+        initializers,
+        payloads: vec![
+            PayloadDescriptor {
+                id: weight_id.to_vec(),
+                nbytes: weight_buf.len() as u64,
+            },
+            PayloadDescriptor {
+                id: enc_archive.payload_id.to_vec(),
+                nbytes: enc_archive.compressed_bytes.len() as u64,
+            },
+            PayloadDescriptor {
+                id: enc_prog.payload_id.to_vec(),
+                nbytes: enc_prog.compressed_bytes.len() as u64,
+            },
+        ],
+        resources: vec![enc_archive.resource, enc_prog.resource],
+    };
+
+    let dep_body = DeploymentBody {
+        deployment_id: "apple10-spec-tp1".to_string(),
+        tensor_parallel: 1,
+        contract: Some(serving),
+        payloads: vec![],
+        ranks: vec![],
+    };
+
+    let key = SigningKey::from_bytes(&[0x71; 32]);
+    let core_body = CoreBody {
+        format_version: SUPPORTED_PAYLOAD_FORMAT_VERSION,
+        core_id: vec![0xD5; 32],
+        model_identity: "synthetic-speculative-v1".to_string(),
+        hardware_identity: "apple10".to_string(),
+        publisher: Some(PublisherMetadata {
+            namespace: "superalloy-test".to_string(),
+            official_source: "https://example.invalid/spec".to_string(),
+            development: true,
+            license_name: "Apache-2.0".to_string(),
+            license_link: "https://www.apache.org/licenses/LICENSE-2.0".to_string(),
+            ranks: 1,
+        }),
+        payloads: vec![],
+        assets: vec![],
+        deployments: vec![],
+    };
+    let protected =
+        sign_protected_core(&key, core_body, vec![(dep_body, vec![rank_body])]).unwrap();
+
+    let ingot_path = dir.join("spec_core.safetensors");
+    let named = vec![
+        NamedPayload {
+            payload_id: weight_id,
+            directory_rel_path: "weights/script.safetensors".to_string(),
+            packed_tensor_name: "weights.script".to_string(),
+            bytes: &weight_buf,
+        },
+        NamedPayload {
+            payload_id: enc_archive.payload_id,
+            directory_rel_path: "deployments/apple10-spec-tp1/rank-0/archive.safetensors"
+                .to_string(),
+            packed_tensor_name: "deployments.apple10-spec-tp1.rank-0.archive".to_string(),
+            bytes: &enc_archive.compressed_bytes,
+        },
+        NamedPayload {
+            payload_id: enc_prog.payload_id,
+            directory_rel_path: "deployments/apple10-spec-tp1/rank-0/programs.safetensors"
+                .to_string(),
+            packed_tensor_name: "deployments.apple10-spec-tp1.rank-0.programs".to_string(),
+            bytes: &enc_prog.compressed_bytes,
+        },
+    ];
+    write_packed_ingot(
+        &ingot_path,
+        &protected,
+        vec!["apple10-spec-tp1".to_string()],
+        &named,
+    )
+    .unwrap();
+
+    let mut trust = PublisherTrustStore::new();
+    trust
+        .add_profile(PublisherProfile {
+            name: "Test Spec".to_string(),
+            namespace: "superalloy-test".to_string(),
+            public_key: key.verifying_key().to_bytes(),
+            development: true,
+        })
+        .unwrap();
+
+    let verified = VerifiedCore::open(&ingot_path, &trust).unwrap();
+    let authorized = verified.authorize("superalloy-test", true).unwrap();
+
+    let mut load_cfg = ModelLoadConfig::default();
+    load_cfg.cache_dir = dir.join("verified_cache");
+    load_cfg.min_cached_tokens_per_active = 256;
+    load_cfg.kv_pages_override = Some(32);
+    load_cfg.state_rows_override = Some(16);
+
+    let model = NativeModel::load(&authorized, load_cfg).expect("load speculative NativeModel");
+    let tokenizer = NativeTokenizer::byte_fallback(512, vec![256]);
+    let chat_template = ChatTemplate::from_authorized_core(&authorized).unwrap();
+    let engine = EngineHandle::start(model, tokenizer, chat_template, None, EngineConfig::default())
+        .expect("start speculative engine");
+    let app = build_router(engine.clone());
+
+    // 1. Verify GET /v1/models surfaces speculative_method, draft_tokens, prefill_chunk_size, page_tokens.
+    let models_resp = app
+        .clone()
+        .oneshot(Request::builder().uri("/v1/models").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(models_resp.status(), StatusCode::OK);
+    let models_json: Value = serde_json::from_slice(
+        &models_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    let m0 = &models_json["data"][0];
+    assert_eq!(m0["speculative_method"], "dflash2");
+    assert_eq!(m0["draft_tokens"], 3);
+    assert_eq!(m0["prefill_chunk_size"], 256);
+    assert_eq!(m0["page_tokens"], 64);
+    assert!(m0["max_model_len"].as_u64().unwrap() >= 256);
+
+    // 2. Non-streaming chat completion: must emit "SpecOK!" and TRIM "JUNK" after EOS (256)!
+    let chat_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "messages": [{"role": "user", "content": "run speculative"}],
+                        "max_tokens": 32,
+                        "return_token_ids": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(chat_resp.status(), StatusCode::OK);
+    let chat_json: Value =
+        serde_json::from_slice(&chat_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(
+        chat_json["choices"][0]["message"]["content"],
+        "SpecOK!",
+        "EOS trimming must exclude EOS and all trailing tokens after EOS"
+    );
+    assert_eq!(chat_json["choices"][0]["finish_reason"], "stop");
+    assert_eq!(chat_json["usage"]["completion_tokens"], 7);
+
+    // 3. SSE streaming chat completion + max_tokens cap (4 tokens -> "Spec", finish_reason=length).
+    let sse_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "messages": [{"role": "user", "content": "stream speculative"}],
+                        "max_tokens": 4,
+                        "stream": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    let sse_text = String::from_utf8(
+        sse_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    let mut streamed_content = String::new();
+    let mut saw_length_finish = false;
+    for line in sse_text.lines() {
+        if let Some(data) = line.strip_prefix("data: ") {
+            if data == "[DONE]" {
+                continue;
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(data) {
+                if let Some(c) = v["choices"][0]["delta"]["content"].as_str() {
+                    streamed_content.push_str(c);
+                }
+                if v["choices"][0]["finish_reason"] == "length" {
+                    saw_length_finish = true;
+                }
+            }
+        }
+    }
+    assert_eq!(streamed_content, "Spec");
+    assert!(saw_length_finish);
+
+    // 4. Verify Prometheus /metrics exposes all 9 M3 metrics and proves multi-token speculative acceptance!
+    let metrics_resp = app
+        .clone()
+        .oneshot(Request::builder().uri("/metrics").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(metrics_resp.status(), StatusCode::OK);
+    let metrics_text = String::from_utf8(
+        metrics_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+
+    for required in [
+        "superalloy_prefill_tokens_total",
+        "superalloy_decode_tokens_total",
+        "superalloy_speculative_steps_total",
+        "superalloy_speculative_drafted_tokens_total",
+        "superalloy_speculative_accepted_tokens_total",
+        "superalloy_prefix_cache_reused_tokens_total",
+        "superalloy_active_requests",
+        "superalloy_kv_used_bytes",
+        "superalloy_constrained_max_inflight",
+    ] {
+        assert!(
+            parse_prometheus_metric(&metrics_text, required).is_some(),
+            "missing required Prometheus metric `{required}` in:\n{metrics_text}"
+        );
+    }
+
+    let spec_steps = parse_prometheus_metric(&metrics_text, "superalloy_speculative_steps_total").unwrap();
+    let spec_drafted = parse_prometheus_metric(&metrics_text, "superalloy_speculative_drafted_tokens_total").unwrap();
+    let spec_accepted = parse_prometheus_metric(&metrics_text, "superalloy_speculative_accepted_tokens_total").unwrap();
+    let prefill_toks = parse_prometheus_metric(&metrics_text, "superalloy_prefill_tokens_total").unwrap();
+    let decode_toks = parse_prometheus_metric(&metrics_text, "superalloy_decode_tokens_total").unwrap();
+
+    assert!(spec_steps >= 2, "expected >= 2 speculative steps, got {spec_steps}");
+    assert!(spec_drafted >= 4, "expected >= 4 drafted tokens, got {spec_drafted}");
+    assert!(
+        spec_accepted > spec_steps,
+        "expected multi-token speculative emission (accepted {spec_accepted} > steps {spec_steps})"
+    );
+    assert!(prefill_toks > 0, "expected prefill_tokens_total > 0");
+    assert_eq!(decode_toks, 11, "7 tokens from first request + 4 from second");
+
+    engine.shutdown_drain();
 }

@@ -36,6 +36,7 @@ from smelt.preparation.programs import (
     RecordedProgram,
     TensorDescRecord,
 )
+from smelt.preparation.speculative import SpeculativeContractSpec
 
 EXECUTION_ABI_VERSION: int = 6
 MODEL_CONTRACT_VERSION: int = 3
@@ -374,6 +375,7 @@ class ServingContractSpec:
     state_rows_per_request: int = 1
     vision_feature_slots: int = 0
     vision_features_per_request: int = 0
+    speculative: SpeculativeContractSpec | None = None
 
     def resolved_completion_token_capacity(self) -> int:
         return (
@@ -428,6 +430,11 @@ class ServingContractSpec:
             )
         for tbl in self.embedding_tables:
             tbl.validate()
+        if self.speculative is not None:
+            self.speculative.validate(
+                completion_token_capacity=self.resolved_completion_token_capacity(),
+                vocabulary=self.vocab.vocabulary,
+            )
         if storage is not None:
             self.catalog.validate(storage, embedding_table_count=len(self.embedding_tables))
         else:
@@ -505,6 +512,9 @@ class ServingContractSpec:
                 for st in self.catalog.startup_tuning
             ],
             "tensors": [td.to_dict() for td in self.catalog.tensor_descriptors],
+            "speculative": (
+                self.speculative.to_dict() if self.speculative is not None else None
+            ),
             "rebuild_manifest": self.rebuild_manifest.to_dict(),
         }
 
@@ -791,6 +801,21 @@ def encode_serving_contract_pb(contract: ServingContractSpec) -> bytes:
         buf += _pb_bytes(20, bytes(sbuf))
     for td in contract.catalog.tensor_descriptors:
         buf += _pb_bytes(21, _encode_tensor_desc_pb(td))
+    if contract.speculative is not None:
+        buf += _pb_bytes(23, _encode_speculative_pb(contract.speculative), emit_empty=True)
+    return bytes(buf)
+
+
+def _encode_speculative_pb(spec: SpeculativeContractSpec) -> bytes:
+    buf = bytearray()
+    buf += _pb_string(1, spec.normalized_method)
+    buf += _pb_uint(2, spec.draft_tokens)
+    buf += _pb_uint(3, spec.ring_entries)
+    if spec.target_layer_ids:
+        packed = b"".join(_pb_varint(int(x)) for x in spec.target_layer_ids)
+        buf += _pb_bytes(4, packed)
+    buf += _pb_string(5, spec.normalized_ple_storage)
+    buf += _pb_uint(6, spec.valid_vocabulary)
     return bytes(buf)
 
 

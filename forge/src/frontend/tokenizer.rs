@@ -21,6 +21,7 @@ pub struct NativeTokenizer {
     /// Fast O(1) first-byte filter indicating whether any entry in `added_tokens_sorted` starts with `b`.
     added_first_byte: [bool; 256],
     byte_level: bool,
+    max_digit_run: usize,
     eos_token_ids: Vec<u32>,
     /// Lookup from single byte `0..=255` to token ID for lossless byte fallback.
     byte_fallback_ids: [Option<u32>; 256],
@@ -94,6 +95,7 @@ impl NativeTokenizer {
             added_tokens_sorted: Vec::new(),
             added_first_byte: [false; 256],
             byte_level: false,
+            max_digit_run: 1,
             eos_token_ids,
             byte_fallback_ids,
         }
@@ -131,11 +133,13 @@ impl NativeTokenizer {
             ForgeError::Frontend(format!("failed to parse tokenizer.json: {e}"))
         })?;
 
-        let byte_level = parsed
+        let pre_tok_str = parsed
             .pre_tokenizer
             .as_ref()
-            .map(|v| v.to_string().contains("ByteLevel"))
-            .unwrap_or(false);
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let byte_level = pre_tok_str.contains("ByteLevel");
+        let max_digit_run = if pre_tok_str.contains("{1,3}") { 3 } else { 1 };
 
         let mut max_id = contract_vocab_size;
         if let Some(m) = &parsed.model {
@@ -203,6 +207,7 @@ impl NativeTokenizer {
             added_tokens_sorted,
             added_first_byte,
             byte_level,
+            max_digit_run,
             eos_token_ids,
             byte_fallback_ids,
         })
@@ -330,7 +335,7 @@ impl NativeTokenizer {
             None
         };
 
-        for chunk in pretokenize_byte_level(text) {
+        for chunk in pretokenize_byte_level_with_digits(text, self.max_digit_run) {
             let mut pieces: Vec<String> = if self.byte_level {
                 chunk
                     .as_bytes()
@@ -452,7 +457,12 @@ fn match_contraction(b: &[u8]) -> Option<usize> {
 /// Pure-Rust ByteLevel BPE pre-tokenizer matching the standard 6-branch regex split
 /// (contractions, optional-prefix letters, single digits, optional-space punctuation + CR/LF,
 /// whitespace ending in CR/LF, and remaining whitespace runs).
+#[cfg(test)]
 fn pretokenize_byte_level(text: &str) -> Vec<&str> {
+    pretokenize_byte_level_with_digits(text, 1)
+}
+
+fn pretokenize_byte_level_with_digits(text: &str, max_digit_run: usize) -> Vec<&str> {
     let mut chunks = Vec::new();
     let bytes = text.as_bytes();
     let mut i = 0usize;
@@ -506,10 +516,19 @@ fn pretokenize_byte_level(text: &str) -> Vec<&str> {
             }
         }
 
-        // 3. Individual numeric digit (1 digit per chunk).
+        // 3. Numeric digit run (1 digit for Qwen-style \p{N}, up to 3 digits for o200k-style \p{N}{1,3}).
         if c0.is_numeric() {
-            chunks.push(&text[i..i + c0_len]);
-            i += c0_len;
+            let mut end = c0_len;
+            let mut count = 1usize;
+            for (off, ch) in rest[c0_len..].char_indices() {
+                if count >= max_digit_run || !ch.is_numeric() {
+                    break;
+                }
+                end = c0_len + off + ch.len_utf8();
+                count += 1;
+            }
+            chunks.push(&text[i..i + end]);
+            i += end;
             continue;
         }
 

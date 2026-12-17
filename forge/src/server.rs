@@ -28,9 +28,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::error::ForgeError;
-use crate::frontend::{ChatMessage, CompiledGrammar, ParsedToolCall, StopConfig};
+use crate::frontend::{
+    pack_image_data_uris, ChatMessage, CompiledGrammar, ParsedToolCall, StopConfig,
+};
 use crate::runtime::{EngineHandle, InferenceRequest, StreamEvent};
 use crate::scheduler::FinishReason;
+use superalloy_ingot::proto::{ImageLayoutKind, ImagePreprocessorKind};
 
 /// Build the complete Axum [`Router`] backed by [`EngineHandle`].
 pub fn build_router(engine: EngineHandle) -> Router {
@@ -188,6 +191,10 @@ async fn list_models_handler(
             "created": 0,
             "owned_by": "superalloy",
             "max_model_len": engine.info.effective_max_context,
+            "prefill_chunk_size": engine.info.prefill_chunk_size,
+            "page_tokens": engine.info.page_tokens,
+            "speculative_method": engine.info.speculative_method,
+            "draft_tokens": engine.info.draft_tokens,
         }]
     }))
     .into_response()
@@ -214,6 +221,10 @@ async fn get_model_handler(
         "created": 0,
         "owned_by": "superalloy",
         "max_model_len": engine.info.effective_max_context,
+        "prefill_chunk_size": engine.info.prefill_chunk_size,
+        "page_tokens": engine.info.page_tokens,
+        "speculative_method": engine.info.speculative_method,
+        "draft_tokens": engine.info.draft_tokens,
     }))
     .into_response()
 }
@@ -286,10 +297,104 @@ async fn ollama_show_handler(
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
+struct ChatMessageInput {
+    role: String,
+    #[serde(default)]
+    content: Value,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    tool_call_id: Option<String>,
+    #[serde(default)]
+    tool_calls: Option<Value>,
+}
+
+/// Canonicalize `tool_calls[].function.arguments` from JSON string to parsed object so
+/// Jinja chat templates render assistant tool-call turns cleanly.
+fn canonicalize_tool_calls(raw: Option<&Value>) -> Option<Value> {
+    let mut cloned = raw?.clone();
+    if let Some(arr) = cloned.as_array_mut() {
+        for tc in arr {
+            if let Some(fn_obj) = tc.get_mut("function").and_then(Value::as_object_mut) {
+                if let Some(arg_str) = fn_obj.get("arguments").and_then(Value::as_str) {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(arg_str) {
+                        fn_obj.insert("arguments".to_string(), parsed);
+                    }
+                }
+            }
+        }
+    }
+    Some(cloned)
+}
+
+/// Normalize OpenAI chat messages (supporting both plain string `content` and multimodal
+/// content-part arrays containing `text` and `image_url` data URIs).
+fn normalize_chat_messages(
+    inputs: &[ChatMessageInput],
+) -> Result<(Vec<ChatMessage>, Vec<String>), ForgeError> {
+    let mut messages = Vec::with_capacity(inputs.len());
+    let mut image_urls = Vec::new();
+    for m in inputs {
+        let text = match &m.content {
+            Value::Null => String::new(),
+            Value::String(s) => s.clone(),
+            Value::Array(parts) => {
+                let mut buf = String::new();
+                for part in parts {
+                    let ptype = part.get("type").and_then(Value::as_str).unwrap_or("");
+                    match ptype {
+                        "text" | "input_text" => {
+                            if let Some(t) = part.get("text").and_then(Value::as_str) {
+                                buf.push_str(t);
+                            }
+                        }
+                        "image_url" | "input_image" => {
+                            let url = part
+                                .get("image_url")
+                                .and_then(|iu| {
+                                    iu.as_str()
+                                        .or_else(|| iu.get("url").and_then(Value::as_str))
+                                })
+                                .ok_or_else(|| {
+                                    ForgeError::InvalidRequest(
+                                        "image_url content part missing `image_url.url` string"
+                                            .to_string(),
+                                    )
+                                })?;
+                            image_urls.push(url.to_string());
+                            buf.push_str("<image>");
+                        }
+                        other => {
+                            return Err(ForgeError::InvalidRequest(format!(
+                                "unsupported chat message content part type `{other}`"
+                            )));
+                        }
+                    }
+                }
+                buf
+            }
+            _ => {
+                return Err(ForgeError::InvalidRequest(
+                    "message `content` must be a string or array of content parts".to_string(),
+                ));
+            }
+        };
+        messages.push(ChatMessage {
+            role: m.role.clone(),
+            content: text,
+            name: m.name.clone(),
+            tool_call_id: m.tool_call_id.clone(),
+            tool_calls: canonicalize_tool_calls(m.tool_calls.as_ref()),
+        });
+    }
+    Ok((messages, image_urls))
+}
+
+#[derive(Debug, Deserialize)]
 struct ChatCompletionsRequest {
     #[serde(default)]
     model: Option<String>,
-    messages: Vec<ChatMessage>,
+    messages: Vec<ChatMessageInput>,
     #[serde(default)]
     stream: bool,
     #[serde(default)]
@@ -399,8 +504,34 @@ async fn chat_completions_handler(
         Ok(cp) => cp,
         Err(e) => return error_response(e),
     };
+    let (normalized_messages, image_urls) = match normalize_chat_messages(&req.messages) {
+        Ok(pair) => pair,
+        Err(e) => return error_response(e),
+    };
+    let image_tensor_bytes = if image_urls.is_empty() {
+        None
+    } else {
+        let prep = engine
+            .info
+            .frontend_contract
+            .as_ref()
+            .and_then(|fc| fc.image_preprocessor)
+            .and_then(|raw| ImagePreprocessorKind::try_from(raw).ok())
+            .unwrap_or(ImagePreprocessorKind::Unspecified);
+        let layout = engine
+            .info
+            .frontend_contract
+            .as_ref()
+            .and_then(|fc| fc.image_layout)
+            .and_then(|raw| ImageLayoutKind::try_from(raw).ok())
+            .unwrap_or(ImageLayoutKind::Unspecified);
+        match pack_image_data_uris(&image_urls, &engine.info.vision_capacity, prep, layout) {
+            Ok(packed) => Some(packed.packed_bytes),
+            Err(e) => return error_response(e),
+        }
+    };
     let rendered = match engine.chat_template.render_with_cuts(
-        &req.messages,
+        &normalized_messages,
         req.tools.as_ref(),
         true,
         &engine.tokenizer,
@@ -437,6 +568,7 @@ async fn chat_completions_handler(
         verbatim: false,
         stops,
         grammar,
+        image_tensor_bytes,
     };
 
     let (req_id, mut rx) = match engine.submit(infer) {
@@ -765,6 +897,7 @@ async fn completions_handler(
         verbatim: true,
         stops,
         grammar: None,
+        image_tensor_bytes: None,
     };
     let (req_id, mut rx) = match engine.submit(infer) {
         Ok(pair) => pair,
@@ -914,6 +1047,7 @@ fn input_value_to_messages(input: &Value) -> Vec<ChatMessage> {
             content: s.to_string(),
             name: None,
             tool_call_id: None,
+            tool_calls: None,
         }];
     }
     if let Some(arr) = input.as_array() {
@@ -934,6 +1068,7 @@ fn input_value_to_messages(input: &Value) -> Vec<ChatMessage> {
                 content,
                 name: None,
                 tool_call_id: None,
+                tool_calls: None,
             });
         }
         if !msgs.is_empty() {
@@ -945,6 +1080,7 @@ fn input_value_to_messages(input: &Value) -> Vec<ChatMessage> {
         content: input.to_string(),
         name: None,
         tool_call_id: None,
+        tool_calls: None,
     }]
 }
 
@@ -996,6 +1132,7 @@ async fn responses_http_handler(
         verbatim: false,
         stops: StopConfig::default(),
         grammar,
+        image_tensor_bytes: None,
     };
 
     let (req_id, mut rx) = match engine.submit(infer) {
@@ -1239,6 +1376,7 @@ async fn handle_responses_websocket(mut socket: WebSocket, engine: EngineHandle)
             verbatim: false,
             stops: StopConfig::default(),
             grammar: None,
+            image_tensor_bytes: None,
         };
         let (req_id, mut rx) = match engine.submit(infer) {
             Ok(p) => p,
@@ -1372,6 +1510,7 @@ fn anthropic_to_chat_messages(
             content: sys.to_string(),
             name: None,
             tool_call_id: None,
+            tool_calls: None,
         });
     }
     for m in messages {
@@ -1389,6 +1528,7 @@ fn anthropic_to_chat_messages(
             content,
             name: None,
             tool_call_id: None,
+            tool_calls: None,
         });
     }
     out
@@ -1462,6 +1602,7 @@ async fn messages_handler(
         verbatim: false,
         stops,
         grammar: None,
+        image_tensor_bytes: None,
     };
     let (req_id, mut rx) = match engine.submit(infer) {
         Ok(p) => p,

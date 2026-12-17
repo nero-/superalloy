@@ -559,13 +559,28 @@ pub fn select_plan(
                 }
                 let b = (prog.contract.batch_capacity as usize).max(1);
                 let w = (prog.contract.token_capacity as usize).max(1);
-                let d = prog.contract.draft_tokens.unwrap_or(0) as usize;
+                let d = prog
+                    .contract
+                    .draft_tokens
+                    .unwrap_or_else(|| {
+                        prog.contract
+                            .verify_tokens
+                            .unwrap_or(1)
+                            .saturating_sub(1)
+                    }) as usize;
+                let verify_cap = prog
+                    .contract
+                    .verify_tokens
+                    .map(|v| v as usize)
+                    .unwrap_or(d + 1)
+                    .max(1);
                 let p = if prog.contract.packed_token_capacity > 0 {
                     prog.contract.packed_token_capacity as usize
                 } else {
-                    b * w
+                    b * w.max(verify_cap)
                 };
-                let max_w = (d + 1).min(w);
+                let max_w = (d + 1).min(w.max(verify_cap));
+                let has_decode_prog = catalog.iter().any(|c| c.kind == ProgramKind::Decode);
 
                 let inputs: Vec<SpeculativeLaneInput> = decoders
                     .iter()
@@ -593,6 +608,9 @@ pub fn select_plan(
                         }
                     })
                     .collect();
+                if has_decode_prog && inputs.iter().all(|inp| inp.ceiling <= 1) {
+                    continue;
+                }
 
                 let alloc = select_speculative_cohort(
                     &inputs,
