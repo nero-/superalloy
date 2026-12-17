@@ -23,6 +23,7 @@ use crate::frontend::{
     ChatTemplate, CompiledGrammar, NativeTokenizer, ParsedToolCall, StopConfig,
     StreamingOutputParser,
 };
+use crate::limits::{parse_pool_address, KvCacheLimit, MemoryLimit};
 use crate::metrics::ForgeMetrics;
 use crate::model::NativeModel;
 use crate::scheduler::policy::{PlannedLane, PlannedPhase, PolicyConfig, ScheduledPlan};
@@ -37,6 +38,24 @@ pub struct EngineConfig {
     pub policy: PolicyConfig,
     pub api_key: Option<String>,
     pub drain_timeout: Duration,
+    /// Optional primary serving alias advertised in `/v1/models` (canonical `model_id` remains accepted).
+    pub served_model_name: Option<String>,
+    /// Optional runtime draft-token cap (`Some(0)` disables speculation; `Some(k)` caps to `k`).
+    pub mtp_draft_tokens: Option<usize>,
+    /// Optional override for adaptive speculative verification (`Some(false)` disables fallback).
+    pub mtp_adaptive_verification: Option<bool>,
+    /// Optional survival exponent applied to speculative acceptance scoring (`< 1.0` favors longer drafts).
+    pub mtp_adaptive_verification_alpha: Option<f64>,
+    /// Configured prefix-cache warm host-RAM budget in bytes (`0` on Apple Silicon UMA).
+    pub prefix_cache_memory_bytes: u64,
+    /// Configured prefix-cache disk retention limit in bytes.
+    pub prefix_cache_disk_limit_bytes: u64,
+    /// Optional host prefix-cache record expiration since last use.
+    pub prefix_cache_max_age: Option<Duration>,
+    /// Optional shutdown drain budget for prefix-cache flush.
+    pub prefix_cache_drain_on_shutdown: Option<Duration>,
+    /// Optional shared prefix-cache pool address (`unix:PATH`, `HOST:PORT`, or `tls:HOST:PORT`).
+    pub prefix_cache_pool: Option<String>,
 }
 
 impl Default for EngineConfig {
@@ -46,6 +65,15 @@ impl Default for EngineConfig {
             policy: PolicyConfig::balanced(),
             api_key: None,
             drain_timeout: Duration::from_secs(5),
+            served_model_name: None,
+            mtp_draft_tokens: None,
+            mtp_adaptive_verification: None,
+            mtp_adaptive_verification_alpha: None,
+            prefix_cache_memory_bytes: 0,
+            prefix_cache_disk_limit_bytes: 0,
+            prefix_cache_max_age: None,
+            prefix_cache_drain_on_shutdown: None,
+            prefix_cache_pool: None,
         }
     }
 }
@@ -90,20 +118,41 @@ pub enum StreamEvent {
 #[derive(Debug, Clone)]
 pub struct ModelInfo {
     pub model_id: String,
+    pub served_model_name: Option<String>,
     pub identity: String,
     pub deployment_id: String,
     pub max_active: usize,
     pub max_sequence_tokens: usize,
     pub effective_max_context: usize,
+    pub total_kv_pages: u32,
+    pub kv_cache_limit: KvCacheLimit,
+    pub memory_limit: Option<MemoryLimit>,
     pub prefill_chunk_size: usize,
     pub page_tokens: usize,
     pub vocab_size: usize,
     pub speculative_method: String,
     pub draft_tokens: u32,
+    pub mtp_adaptive_verification: bool,
     pub vision_capacity: VisionCapacity,
     pub sampling_defaults: DefaultSamplingParameters,
     pub frontend_contract: Option<FrontendContract>,
     pub core_parameters: Vec<CoreParameterSpec>,
+}
+
+impl ModelInfo {
+    /// Primary model identifier advertised in `/v1/models` (`served_model_name` if set, else canonical `model_id`).
+    #[inline]
+    pub fn primary_model_id(&self) -> &str {
+        self.served_model_name.as_deref().unwrap_or(&self.model_id)
+    }
+
+    /// True if `requested` matches the served alias, the canonical `model_id`, or `identity`.
+    #[inline]
+    pub fn matches_model_name(&self, requested: &str) -> bool {
+        requested == self.model_id
+            || requested == self.identity
+            || self.served_model_name.as_deref() == Some(requested)
+    }
 }
 
 enum WorkerCommand {
@@ -161,9 +210,40 @@ impl EngineHandle {
         host_store: Option<Box<dyn HostStore>>,
         config: EngineConfig,
     ) -> Result<Self, ForgeError> {
+        if let Some(ref alias) = config.served_model_name {
+            if alias.trim().is_empty() {
+                return Err(ForgeError::InvalidRequest(
+                    "served_model_name must not be empty".to_string(),
+                ));
+            }
+        }
+        if let Some(ref pool) = config.prefix_cache_pool {
+            parse_pool_address(pool).map_err(ForgeError::InvalidRequest)?;
+        }
+        if let Some(alpha) = config.mtp_adaptive_verification_alpha {
+            if !alpha.is_finite() || alpha <= 0.0 {
+                return Err(ForgeError::InvalidRequest(
+                    "mtp_adaptive_verification_alpha must be finite and > 0.0".to_string(),
+                ));
+            }
+        }
+
+        let effective_policy = config.policy.with_overrides(
+            None,
+            None,
+            None,
+            config.mtp_draft_tokens,
+            config.mtp_adaptive_verification,
+            config.mtp_adaptive_verification_alpha,
+        );
+        let effective_drain_timeout = config
+            .prefix_cache_drain_on_shutdown
+            .unwrap_or(config.drain_timeout);
+
         let serving = model.serving_contract().clone();
-        let max_active = serving.max_active as usize;
+        let max_active = model.sizing.effective_max_active as usize;
         let max_seq = serving.max_sequence_tokens as usize;
+        let effective_max_ctx = model.sizing.effective_max_context as usize;
         let page_tokens = serving.page_tokens as usize;
         let vocab_size = serving
             .vocab
@@ -178,7 +258,7 @@ impl EngineHandle {
         let sampling_defaults = serving
             .sampling_defaults
             .expect("validated ServingContract has sampling_defaults");
-        let (speculative_method, draft_tokens) = match serving.speculative.as_ref() {
+        let (contract_spec_method, contract_draft_tokens) = match serving.speculative.as_ref() {
             Some(sc) => (sc.normalized_method().to_string(), sc.draft_tokens),
             None => {
                 // Infer draft_tokens from any Speculative graph if SpeculativeContract was omitted.
@@ -199,6 +279,14 @@ impl EngineHandle {
                 }
             }
         };
+        let (speculative_method, draft_tokens) = match effective_policy.mtp_draft_tokens {
+            Some(0) => ("none".to_string(), 0),
+            Some(cap) => (
+                contract_spec_method,
+                contract_draft_tokens.min(cap as u32),
+            ),
+            None => (contract_spec_method, contract_draft_tokens),
+        };
         let vision_capacity = serving
             .vision
             .clone()
@@ -206,16 +294,21 @@ impl EngineHandle {
 
         let info = Arc::new(ModelInfo {
             model_id: serving.model_id.clone(),
+            served_model_name: config.served_model_name.clone(),
             identity: serving.identity.clone(),
             deployment_id: model.deployment_id.clone(),
             max_active,
             max_sequence_tokens: max_seq,
-            effective_max_context: model.sizing.effective_max_context as usize,
+            effective_max_context: effective_max_ctx,
+            total_kv_pages: model.sizing.total_kv_pages,
+            kv_cache_limit: model.sizing.kv_cache_limit,
+            memory_limit: model.config.memory_limit,
             prefill_chunk_size: serving.prefill_chunk_size as usize,
             page_tokens,
             vocab_size,
             speculative_method,
             draft_tokens,
+            mtp_adaptive_verification: effective_policy.mtp_adaptive_verification,
             vision_capacity,
             sampling_defaults,
             frontend_contract: serving.frontend.clone(),
@@ -234,7 +327,7 @@ impl EngineHandle {
             &serving.model_id,
             &serving.graphs,
             max_active,
-            max_seq,
+            effective_max_ctx,
             page_tokens,
             model.sizing.page_bytes_total,
             model.sizing.state_row_bytes,
@@ -242,7 +335,7 @@ impl EngineHandle {
             model.sizing.first_snapshot_row,
             model.sizing.snapshot_rows,
             config.queue_capacity,
-            config.policy,
+            effective_policy,
             host_store,
         )?
         .with_core_parameter_specs(serving.core_parameters.clone())
@@ -312,7 +405,7 @@ impl EngineHandle {
             ingress_limit,
             api_key: config.api_key,
             worker_join: Arc::new(Mutex::new(Some(handle))),
-            drain_timeout: config.drain_timeout,
+            drain_timeout: effective_drain_timeout,
         })
     }
 

@@ -16,6 +16,44 @@ use superalloy_ingot::proto::EmbeddingTableDesc;
 use superalloy_ingot::SafetensorsFile;
 
 use crate::error::ForgeError;
+use crate::limits::EmbeddingTableStorage;
+
+/// Runtime configuration for auxiliary embedding tables (PLE / Engram).
+///
+/// Matches Hyperflare's Tier 2 `--embedding-table-*` options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmbeddingTableRuntimeConfig {
+    pub storage: EmbeddingTableStorage,
+    /// Per-host RAM budget for disk-backed row caching (`0` disables; default `1 GiB` on Apple Silicon UMA).
+    pub cache_size_bytes: u64,
+    /// Retain embedding scales in host RAM while weights remain on disk (default `false` on UMA).
+    pub resident_scales: bool,
+    /// Disk gather workers per embedding table (`1 | 2 | 4 | 8`; default `1` on macOS/Linux).
+    pub worker_threads: usize,
+}
+
+impl Default for EmbeddingTableRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            storage: EmbeddingTableStorage::Disk,
+            cache_size_bytes: 1024 * 1024 * 1024, // 1 GiB UMA default
+            resident_scales: false,               // UMA default
+            worker_threads: 1,
+        }
+    }
+}
+
+impl EmbeddingTableRuntimeConfig {
+    pub fn validate(&self) -> Result<(), ForgeError> {
+        if !matches!(self.worker_threads, 1 | 2 | 4 | 8) {
+            return Err(ForgeError::InvalidRequest(format!(
+                "embedding table workers must be 1, 2, 4, or 8 (got {})",
+                self.worker_threads
+            )));
+        }
+        Ok(())
+    }
+}
 
 /// Magic header for native 16 KiB-aligned `.ple` binary embedding shards.
 pub const PLE_MAGIC: &[u8; 8] = b"SUPLE001";
@@ -349,6 +387,7 @@ pub struct EmbeddingTableStore {
     shards: HashMap<u32, EmbeddingTableShard>,
     staging: Vec<u8>,
     worker_threads: usize,
+    runtime_config: EmbeddingTableRuntimeConfig,
 }
 
 impl EmbeddingTableStore {
@@ -412,12 +451,35 @@ impl EmbeddingTableStore {
             shards,
             staging: vec![0u8; staging_bytes],
             worker_threads: DEFAULT_PLE_WORKERS,
+            runtime_config: EmbeddingTableRuntimeConfig {
+                worker_threads: DEFAULT_PLE_WORKERS,
+                ..EmbeddingTableRuntimeConfig::default()
+            },
         })
     }
 
     pub fn with_worker_threads(mut self, threads: usize) -> Self {
-        self.worker_threads = threads.clamp(1, 16);
+        let clamped = threads.clamp(1, 16);
+        self.worker_threads = clamped;
+        self.runtime_config.worker_threads = clamped;
         self
+    }
+
+    /// Apply validated [`EmbeddingTableRuntimeConfig`] (storage mode, row cache budget,
+    /// resident-scales toggle, and worker count).
+    pub fn with_runtime_config(
+        mut self,
+        cfg: EmbeddingTableRuntimeConfig,
+    ) -> Result<Self, ForgeError> {
+        cfg.validate()?;
+        self.worker_threads = cfg.worker_threads;
+        self.runtime_config = cfg;
+        Ok(self)
+    }
+
+    #[inline]
+    pub fn runtime_config(&self) -> EmbeddingTableRuntimeConfig {
+        self.runtime_config
     }
 
     #[inline]

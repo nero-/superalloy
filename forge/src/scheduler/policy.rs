@@ -6,7 +6,9 @@ use superalloy_ingot::proto::{GraphContract, ProgramKind};
 use crate::scheduler::cost::{CostCatalog, EstimateFreshness, GraphCostKey, DEFAULT_ESTIMATE_TTL_NS};
 use crate::scheduler::learning::{optimistic_expected_output, AcceptanceProbeScore};
 use crate::scheduler::refresh::RefreshLedgers;
-use crate::scheduler::rounds::{select_speculative_cohort, SpeculativeLaneInput};
+use crate::scheduler::rounds::{
+    select_fixed_speculative_cohort, select_speculative_cohort, SpeculativeLaneInput,
+};
 use crate::scheduler::service::RequestServiceState;
 use crate::scheduler::speculation::AcceptanceProfile;
 use crate::scheduler::utility::{normalize_value_scale, reference_interval_ms, useful_value_rate};
@@ -32,6 +34,12 @@ pub struct PolicyConfig {
     pub estimate_ttl_ns: u64,
     pub adaptive_verification_alpha: f64,
     pub checkpoint_extra_work_fraction: f64,
+    /// Optional runtime draft-token cap (`Some(0)` disables speculative program selection;
+    /// `Some(k)` caps active draft width to `k.min(contract_draft_tokens)`).
+    pub mtp_draft_tokens: Option<usize>,
+    /// When `false` (`--no-mtp-adaptive-verification`), disables adaptive speculative fallback
+    /// and always executes compiled speculative programs at full (or capped) width when active.
+    pub mtp_adaptive_verification: bool,
 }
 
 impl Default for PolicyConfig {
@@ -53,6 +61,8 @@ impl PolicyConfig {
             estimate_ttl_ns: DEFAULT_ESTIMATE_TTL_NS,
             adaptive_verification_alpha: 1.0,
             checkpoint_extra_work_fraction: 0.05,
+            mtp_draft_tokens: None,
+            mtp_adaptive_verification: true,
         }
     }
 
@@ -68,6 +78,37 @@ impl PolicyConfig {
             PolicyPreset::Balanced => Self::balanced(),
             PolicyPreset::Throughput => Self::throughput(),
         }
+    }
+
+    /// Apply optional runtime overrides from CLI / config files.
+    pub fn with_overrides(
+        mut self,
+        terminal_value: Option<f64>,
+        terminal_age_price: Option<f64>,
+        checkpoint_extra_work_fraction: Option<f64>,
+        mtp_draft_tokens: Option<usize>,
+        mtp_adaptive_verification: Option<bool>,
+        mtp_adaptive_verification_alpha: Option<f64>,
+    ) -> Self {
+        if let Some(v) = terminal_value {
+            self.terminal_value = v;
+        }
+        if let Some(v) = terminal_age_price {
+            self.terminal_age_price = v;
+        }
+        if let Some(v) = checkpoint_extra_work_fraction {
+            self.checkpoint_extra_work_fraction = v;
+        }
+        if let Some(v) = mtp_draft_tokens {
+            self.mtp_draft_tokens = Some(v);
+        }
+        if let Some(v) = mtp_adaptive_verification {
+            self.mtp_adaptive_verification = v;
+        }
+        if let Some(v) = mtp_adaptive_verification_alpha {
+            self.adaptive_verification_alpha = v;
+        }
+        self
     }
 }
 
@@ -245,6 +286,14 @@ pub fn select_plan(
     let total_active_age_coeff: f64 =
         (decoders.len() as f64) * policy.decode_age_price
             + (terminal_reqs.len() as f64) * policy.terminal_age_price;
+
+    let speculation_enabled = policy.mtp_draft_tokens != Some(0)
+        && catalog.iter().any(|c| c.kind == ProgramKind::Speculative);
+    let force_speculative_decode = speculation_enabled
+        && !policy.mtp_adaptive_verification
+        && decoders
+            .iter()
+            .any(|r| !r.constrained && !r.has_host_stops && r.remaining_output_budget > 1);
 
     let mut candidates: Vec<Candidate> = Vec::new();
 
@@ -495,7 +544,7 @@ pub fn select_plan(
                 }
             }
             ProgramKind::Decode => {
-                if decoders.is_empty() {
+                if decoders.is_empty() || force_speculative_decode {
                     continue;
                 }
                 let b = (prog.contract.batch_capacity as usize).max(1);
@@ -554,12 +603,12 @@ pub fn select_plan(
                 ));
             }
             ProgramKind::Speculative => {
-                if decoders.is_empty() {
+                if decoders.is_empty() || policy.mtp_draft_tokens == Some(0) {
                     continue;
                 }
                 let b = (prog.contract.batch_capacity as usize).max(1);
                 let w = (prog.contract.token_capacity as usize).max(1);
-                let d = prog
+                let contract_d = prog
                     .contract
                     .draft_tokens
                     .unwrap_or_else(|| {
@@ -568,11 +617,15 @@ pub fn select_plan(
                             .unwrap_or(1)
                             .saturating_sub(1)
                     }) as usize;
+                let d = match policy.mtp_draft_tokens {
+                    Some(cap) => contract_d.min(cap),
+                    None => contract_d,
+                };
                 let verify_cap = prog
                     .contract
                     .verify_tokens
                     .map(|v| v as usize)
-                    .unwrap_or(d + 1)
+                    .unwrap_or(contract_d + 1)
                     .max(1);
                 let p = if prog.contract.packed_token_capacity > 0 {
                     prog.contract.packed_token_capacity as usize
@@ -612,12 +665,16 @@ pub fn select_plan(
                     continue;
                 }
 
-                let alloc = select_speculative_cohort(
-                    &inputs,
-                    b,
-                    p,
-                    policy.adaptive_verification_alpha,
-                );
+                let alloc = if policy.mtp_adaptive_verification {
+                    select_speculative_cohort(&inputs, b, p, policy.adaptive_verification_alpha)
+                } else {
+                    select_fixed_speculative_cohort(
+                        &inputs,
+                        b,
+                        p,
+                        policy.adaptive_verification_alpha,
+                    )
+                };
                 if alloc.lanes.is_empty() {
                     continue;
                 }
@@ -664,7 +721,12 @@ pub fn select_plan(
                     continue;
                 }
                 let b = (prog.contract.batch_capacity as usize).max(2);
-                let w = (prog.contract.token_capacity as usize).max(1);
+                let raw_w = (prog.contract.token_capacity as usize).max(1);
+                let w = match policy.mtp_draft_tokens {
+                    Some(0) => 1,
+                    Some(k) => raw_w.min(k.saturating_add(1)),
+                    None => raw_w,
+                };
                 let pcap = (prog.contract.prefill_capacity as usize).max(1);
 
                 // Compare best decode-only cohort vs best (1 prefiller + B-1 decoders) cohort.
@@ -875,7 +937,10 @@ pub fn select_plan(
     }
 
     // 5. Funded acceptance learning UCB probe.
-    if ledgers.can_probe_acceptance() {
+    if policy.mtp_adaptive_verification
+        && policy.mtp_draft_tokens != Some(0)
+        && ledgers.can_probe_acceptance()
+    {
         let ord_width_map: std::collections::HashMap<u64, usize> = ordinary_winner
             .plan
             .lanes
@@ -1054,4 +1119,153 @@ fn prune_dominated_candidates(candidates: &mut Vec<Candidate>) {
         idx += 1;
         k
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scheduler::speculation::PopulationPrior;
+
+    fn make_prog(
+        idx: usize,
+        name: &str,
+        kind: ProgramKind,
+        draft: Option<u32>,
+        verify: Option<u32>,
+    ) -> CatalogProgram {
+        let contract = GraphContract {
+            name: name.to_string(),
+            kind: kind as i32,
+            batch_capacity: 1,
+            token_capacity: verify.unwrap_or(1) as u64,
+            prefill_capacity: 0,
+            draft_tokens: draft,
+            verify_tokens: verify,
+            packed_token_capacity: verify.unwrap_or(1) as u64,
+            state_rows_per_request: 1,
+            inputs: vec![],
+            state: vec![],
+            draft_cursor: None,
+            embedding_tables: vec![],
+            tuned_bindings: vec![],
+            arg_bindings: vec![],
+        };
+        let cost_key = GraphCostKey::from_contract(&contract);
+        CatalogProgram {
+            program_index: idx,
+            name: name.to_string(),
+            kind,
+            contract,
+            cost_key,
+        }
+    }
+
+    fn make_decoder(acceptance: AcceptanceProfile) -> RunnableRequestView {
+        RunnableRequestView {
+            index: 0,
+            request_id: 1,
+            slot: 1,
+            generation: 1,
+            needs_init: false,
+            needs_restore: false,
+            needs_resume: false,
+            needs_terminal_snapshot: false,
+            terminal_since_ns: 0,
+            remaining_prompt_tokens: 0,
+            remaining_output_budget: 64,
+            constrained: false,
+            has_host_stops: false,
+            has_host_pending_tokens: false,
+            service: RequestServiceState::new(0),
+            acceptance,
+        }
+    }
+
+    #[test]
+    fn speculative_runtime_controls_disable_cap_and_disable_adaptive_fallback() {
+        let decode_p = make_prog(0, "decode_b1", ProgramKind::Decode, None, None);
+        let spec_p = make_prog(1, "spec_dflash2", ProgramKind::Speculative, Some(7), Some(8));
+        let catalog = vec![decode_p.clone(), spec_p.clone()];
+
+        let mut costs = CostCatalog::new(DEFAULT_ESTIMATE_TTL_NS);
+        costs.register(decode_p.cost_key);
+        costs.register(spec_p.cost_key);
+        // Decode = 10 ms, Spec = 15 ms (so spec wins if expected_output > 1.5, loses if ~1.0).
+        costs.observe(decode_p.cost_key, 10_000_000, 0, 1_000);
+        costs.observe(spec_p.cost_key, 15_000_000, 0, 1_000);
+        let ledgers = RefreshLedgers::new();
+
+        // Strong acceptance profile (all 7 drafts accepted).
+        let mut pop_good = PopulationPrior::new();
+        for _ in 0..32 {
+            for d in 0..7 {
+                pop_good.observe(d, 1.0);
+            }
+        }
+        let req_good = vec![make_decoder(AcceptanceProfile::from_population(&pop_good))];
+
+        // 1. Default policy picks speculative at full width 8 (1 + 7 drafts).
+        let plan_default = select_plan(
+            &catalog,
+            &req_good,
+            &costs,
+            &ledgers,
+            &PolicyConfig::balanced(),
+            2_000,
+            0,
+        )
+        .unwrap();
+        assert_eq!(plan_default.kind, ProgramKind::Speculative);
+        assert_eq!(plan_default.lanes[0].phase, PlannedPhase::Decode { width: 8 });
+
+        // 2. mtp_draft_tokens = Some(0) completely disables speculation -> forces decode_b1!
+        let policy_off = PolicyConfig::balanced().with_overrides(None, None, None, Some(0), None, None);
+        let plan_off = select_plan(&catalog, &req_good, &costs, &ledgers, &policy_off, 2_000, 0)
+            .unwrap();
+        assert_eq!(plan_off.kind, ProgramKind::Decode);
+        assert_eq!(plan_off.program_name, "decode_b1");
+
+        // 3. mtp_draft_tokens = Some(2) caps active draft width to 2 (width = 3).
+        let policy_cap = PolicyConfig::balanced().with_overrides(None, None, None, Some(2), None, None);
+        let plan_cap = select_plan(&catalog, &req_good, &costs, &ledgers, &policy_cap, 2_000, 0)
+            .unwrap();
+        assert_eq!(plan_cap.kind, ProgramKind::Speculative);
+        assert_eq!(plan_cap.lanes[0].phase, PlannedPhase::Decode { width: 3 });
+
+        // 4. Poor acceptance profile (~0.0): adaptive mode falls back to decode_b1,
+        //    while `--no-mtp-adaptive-verification` keeps compiled speculative program active!
+        let mut pop_bad = PopulationPrior::new();
+        for _ in 0..128 {
+            for d in 0..7 {
+                pop_bad.observe(d, 0.0);
+            }
+        }
+        let req_bad = vec![make_decoder(AcceptanceProfile::from_population(&pop_bad))];
+        let plan_adaptive_fallback = select_plan(
+            &catalog,
+            &req_bad,
+            &costs,
+            &ledgers,
+            &PolicyConfig::balanced(),
+            2_000,
+            0,
+        )
+        .unwrap();
+        assert_eq!(plan_adaptive_fallback.kind, ProgramKind::Decode);
+
+        let policy_no_adapt =
+            PolicyConfig::balanced().with_overrides(None, None, None, None, Some(false), None);
+        let plan_forced = select_plan(
+            &catalog,
+            &req_bad,
+            &costs,
+            &ledgers,
+            &policy_no_adapt,
+            2_000,
+            0,
+        )
+        .unwrap();
+        assert_eq!(plan_forced.kind, ProgramKind::Speculative);
+        assert_eq!(plan_forced.lanes[0].phase, PlannedPhase::Decode { width: 8 });
+    }
 }

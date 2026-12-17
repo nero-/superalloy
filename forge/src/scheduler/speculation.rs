@@ -17,6 +17,17 @@ pub const MAX_WEIGHT: f64 = 128.0;
 /// Aging half-life in generated tokens (`128`).
 pub const HALF_LIFE_TOKENS: f64 = 128.0;
 
+/// Apply adaptive verification survival exponent `alpha` (`< 1.0` favors longer speculative prefixes).
+#[inline]
+pub fn survival_score(raw_survival: f64, alpha: f64) -> f64 {
+    let s = raw_survival.clamp(0.0, 1.0);
+    if (alpha - 1.0).abs() < 1e-9 {
+        s
+    } else {
+        s.powf(alpha)
+    }
+}
+
 /// Population-wide prefix-survival prior across all recent speculative traffic.
 ///
 /// Starts from the geometric `0.5^d` prior with pseudo-count [`INITIAL_WEIGHT`] (`2.0`) and
@@ -122,12 +133,7 @@ impl AcceptanceProfile {
         let mut expected = 1.0;
         let drafts = (width - 1).min(MAX_DRAFT_DEPTH);
         for d in 0..drafts {
-            let s = self.means[d].clamp(0.0, 1.0);
-            expected += if (alpha - 1.0).abs() < 1e-9 {
-                s
-            } else {
-                s.powf(alpha)
-            };
+            expected += survival_score(self.means[d], alpha);
         }
         expected.min(max_emit as f64)
     }
@@ -203,5 +209,20 @@ mod tests {
         pop.observe(0, 0.0);
         let after = pop.survival_at(0);
         assert!((after - before * (1.0 - POPULATION_EMA_WEIGHT)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn adaptive_verification_alpha_scales_survival_monotonically() {
+        let pop = PopulationPrior::new(); // geometric 0.5^d
+        let profile = AcceptanceProfile::from_population(&pop);
+        let exp_alpha_1 = profile.expected_output(6, 1.0, 6);
+        let exp_alpha_half = profile.expected_output(6, 0.5, 6);
+        let exp_alpha_2 = profile.expected_output(6, 2.0, 6);
+        assert!(
+            exp_alpha_half > exp_alpha_1 && exp_alpha_1 > exp_alpha_2,
+            "expected alpha < 1.0 to favor speculation: alpha=0.5 ({exp_alpha_half}) > alpha=1.0 ({exp_alpha_1}) > alpha=2.0 ({exp_alpha_2})"
+        );
+        assert!((survival_score(0.25, 0.5) - 0.5).abs() < 1e-12);
+        assert!((survival_score(0.25, 1.0) - 0.25).abs() < 1e-12);
     }
 }

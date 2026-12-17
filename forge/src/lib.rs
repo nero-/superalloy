@@ -6,6 +6,7 @@
 pub mod error;
 pub mod executor;
 pub mod frontend;
+pub mod limits;
 pub mod metrics;
 pub mod model;
 pub mod ple_store;
@@ -25,15 +26,21 @@ pub use frontend::{
     NativeTokenizer, PackedVisionInput, ParsedToolCall, ParserDelta, RenderedPrompt, RgbImage,
     StopConfig, StreamingOutputParser,
 };
+pub use limits::{
+    parse_drain_on_shutdown, parse_duration, parse_pool_address, parse_pool_address_kind,
+    parse_size, EmbeddingTableStorage, KvCacheLimit, MemoryLimit, PoolAddress,
+    DEFAULT_DRAIN_ON_SHUTDOWN,
+};
 pub use metrics::ForgeMetrics;
 pub use ple_store::{
-    write_ple_shard, EmbeddingTableShard, EmbeddingTableStore, PleHeader, MAX_PLE_STAGING_BYTES,
-    PLE_ALIGNMENT_BYTES, PLE_MAGIC,
+    write_ple_shard, EmbeddingTableRuntimeConfig, EmbeddingTableShard, EmbeddingTableStore,
+    PleHeader, MAX_PLE_STAGING_BYTES, PLE_ALIGNMENT_BYTES, PLE_MAGIC,
 };
 pub use model::{
-    DynamicCacheSizing, LiveAllocation, ModelLoadConfig, NativeModel, PreparedProgram,
-    TransportLayout, ALLOC_COMPLETION_RECORDS, ALLOC_FRAME_INDEX, ALLOC_SUBMISSION_SEQUENCE,
-    DEFAULT_MIN_CACHED_TOKENS_PER_ACTIVE, DEFAULT_OPS_PER_CB_SPLIT, METAL_DRIVER_MARGIN_BYTES,
+    plan_dynamic_sizing, DynamicCacheSizing, LiveAllocation, ModelLoadConfig, NativeModel,
+    PreparedProgram, TransportLayout, ALLOC_COMPLETION_RECORDS, ALLOC_FRAME_INDEX,
+    ALLOC_SUBMISSION_SEQUENCE, DEFAULT_MIN_CACHED_TOKENS_PER_ACTIVE, DEFAULT_OPS_PER_CB_SPLIT,
+    METAL_DRIVER_MARGIN_BYTES, UMA_RUNTIME_HEADROOM_BYTES,
 };
 pub use program_format::{
     PipelineSpec, SerializedProgram, SerializedProgramBundle, SymbolicArg, SymbolicOp,

@@ -42,9 +42,10 @@
     }
   },
   "checkpoint_dir": "/Users/jg/.cache/superalloy/models/Qwen4-35B-A3B-LIL-QAD",
+  "context_limit": 1048576,
   "draft_checkpoint_dir": "/Users/jg/.cache/superalloy/models/Qwen4-35B-A3B-Dflash2",
   "draft_validated": true,
-  "export_seconds": 125.963,
+  "export_seconds": 106.468,
   "gates": {
     "all_passed": true,
     "canonical_35b_residency_pass": true,
@@ -70,7 +71,7 @@
     "passed": true
   },
   "speculative_method": "dflash2",
-  "timestamp_utc": "2026-12-17T08:46:02.103506+00:00",
+  "timestamp_utc": "2026-12-17T10:11:32.178591+00:00",
   "total_weight_bytes": 34198372120,
   "weight_bytes_per_decode_step": 3317340416
 }

@@ -1309,6 +1309,7 @@ async fn e2e_real_metal4_http_sse_ws_grammar_poison_and_drain() {
             policy: PolicyConfig::balanced(),
             api_key: Some("secret-token".to_string()),
             drain_timeout: Duration::from_secs(5),
+            ..EngineConfig::default()
         },
     )
     .expect("EngineHandle::start");
@@ -2687,6 +2688,168 @@ async fn e2e_metal4_speculative_multi_token_eos_trim_and_metrics() {
     );
     assert!(prefill_toks > 0, "expected prefill_tokens_total > 0");
     assert_eq!(decode_toks, 11, "7 tokens from first request + 4 from second");
+
+    engine.shutdown_drain();
+}
+
+#[tokio::test]
+async fn tier1_served_model_name_verify_weights_and_kv_limit_e2e() {
+    use superalloy_forge::{KvCacheLimit, MemoryLimit};
+
+    let dir = temp_dir("tier1_flags_e2e");
+    let _cleanup = TempCleanup(dir.clone());
+
+    let (ingot_path, trust, ns) = build_real_metal4_ingot(&dir, b"Alias OK!");
+    let verified = VerifiedCore::open(&ingot_path, &trust).expect("verify core");
+    let authorized = verified.authorize(&ns, false).expect("authorize core");
+
+    let model = NativeModel::load(
+        &authorized,
+        ModelLoadConfig {
+            cache_dir: dir.join("verified_cache"),
+            memory_limit: Some(MemoryLimit::Fraction(0.8)),
+            kv_cache_limit: KvCacheLimit::Context,
+            max_concurrency_override: Some(1),
+            max_context_override: Some(512),
+            verify_weights: true,
+            ..ModelLoadConfig::default()
+        },
+    )
+    .expect("NativeModel::load with Tier 1 limits and verify_weights");
+    assert_eq!(model.sizing.effective_max_active, 1);
+    assert_eq!(model.sizing.effective_max_context, 512);
+    assert_eq!(model.sizing.total_kv_pages, (512u64.div_ceil(model.sizing.page_tokens)) as u32);
+
+    let tok = NativeTokenizer::from_authorized_core(&authorized, 512, vec![256]).unwrap();
+    let tmpl = ChatTemplate::from_authorized_core(&authorized).unwrap();
+    let engine = EngineHandle::start(
+        model,
+        tok,
+        tmpl,
+        None,
+        EngineConfig {
+            served_model_name: Some("my-custom-alias".to_string()),
+            mtp_draft_tokens: Some(0),
+            ..EngineConfig::default()
+        },
+    )
+    .expect("EngineHandle::start");
+    let app = build_router(engine.clone());
+
+    // 1. /v1/models advertises `my-custom-alias`, `max_model_len = 512`, `max_concurrency = 1`, `speculative_method = none`.
+    let resp = app
+        .clone()
+        .oneshot(Request::builder().uri("/v1/models").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["data"][0]["id"], "my-custom-alias");
+    assert_eq!(body["data"][0]["canonical_model_id"], "org/synthetic-metal4-test");
+    assert_eq!(body["data"][0]["max_model_len"], 512);
+    assert_eq!(body["data"][0]["max_concurrency"], 1);
+    assert_eq!(body["data"][0]["speculative_method"], "none");
+    assert_eq!(body["data"][0]["draft_tokens"], 0);
+
+    // 2. BOTH served alias AND canonical model ID are accepted on /v1/chat/completions,
+    //    /v1/completions, /v1/responses, and /v1/messages; unknown model is rejected!
+    for model_name in ["my-custom-alias", "org/synthetic-metal4-test"] {
+        let r_chat = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "model": model_name,
+                            "messages": [{"role": "user", "content": "hi"}],
+                            "max_tokens": 16
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_chat.status(), StatusCode::OK, "chat failed for {model_name}");
+
+        let r_cmpl = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/completions")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"model": model_name, "prompt": "hi", "max_tokens": 16}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_cmpl.status(), StatusCode::OK, "completions failed for {model_name}");
+
+        let r_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/responses")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"model": model_name, "input": "hi", "max_output_tokens": 16})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_resp.status(), StatusCode::OK, "responses failed for {model_name}");
+
+        let r_msg = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/messages")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "model": model_name,
+                            "messages": [{"role": "user", "content": "hi"}],
+                            "max_tokens": 16
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_msg.status(), StatusCode::OK, "messages failed for {model_name}");
+    }
+
+    let r_bad = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "nonexistent-model",
+                        "messages": [{"role": "user", "content": "hi"}]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_bad.status(), StatusCode::BAD_REQUEST);
 
     engine.shutdown_drain();
 }

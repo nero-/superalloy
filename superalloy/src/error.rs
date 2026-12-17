@@ -18,6 +18,8 @@ pub enum SuperalloyError {
     SigningKey(String),
     #[error("hub download error: {0}")]
     Hub(String),
+    #[error("configuration error: {0}")]
+    Config(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("JSON error: {0}")]

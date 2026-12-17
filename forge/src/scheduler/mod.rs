@@ -221,14 +221,17 @@ impl UsefulWorkScheduler {
         let mut max_decode_step_tokens = 1usize;
         for (idx, g) in graphs.iter().enumerate() {
             let kind = ProgramKind::try_from(g.kind).unwrap_or(ProgramKind::Unspecified);
-            if kind == ProgramKind::Speculative {
+            if kind == ProgramKind::Speculative && policy.mtp_draft_tokens != Some(0) {
                 has_spec = true;
-                let step_w = g
+                let mut step_w = g
                     .verify_tokens
                     .map(|v| v as usize)
                     .or_else(|| g.draft_tokens.map(|d| (d as usize) + 1))
                     .unwrap_or(g.token_capacity as usize)
                     .max(1);
+                if let Some(cap) = policy.mtp_draft_tokens {
+                    step_w = step_w.min(cap.saturating_add(1));
+                }
                 max_decode_step_tokens = max_decode_step_tokens.max(step_w);
             }
             let key = GraphCostKey::from_contract(g);

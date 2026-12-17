@@ -7,7 +7,7 @@
 //! - Evaluates bounded 3-ordering cohort searches: total lane value, pending-token delivery
 //!   value, and value per target row.
 
-use crate::scheduler::speculation::AcceptanceProfile;
+use crate::scheduler::speculation::{survival_score, AcceptanceProfile};
 
 /// Candidate decoder lane competing for speculative target rows.
 #[derive(Debug, Clone)]
@@ -68,12 +68,7 @@ pub fn allocate_causal_frontier(
             if w >= lane.ceiling {
                 continue;
             }
-            let raw_s = lane.profile.mean(w - 1).clamp(0.0, 1.0);
-            let prob = if (alpha - 1.0).abs() < 1e-9 {
-                raw_s
-            } else {
-                raw_s.powf(alpha)
-            };
+            let prob = survival_score(lane.profile.mean(w - 1), alpha);
             let better = if (prob - best_prob).abs() > 1e-12 {
                 prob > best_prob
             } else if w != best_w {
@@ -196,4 +191,56 @@ pub fn select_speculative_cohort(
         best.total_value = 0.0;
     }
     best
+}
+
+/// Non-adaptive speculative cohort allocator (`--no-mtp-adaptive-verification`):
+/// assigns full compiled/capped draft widths up to `packed_budget` regardless of estimated
+/// survival probabilities so compiled speculative programs stay active without fallback.
+pub fn select_fixed_speculative_cohort(
+    candidates: &[SpeculativeLaneInput],
+    batch_capacity: usize,
+    packed_budget: usize,
+    alpha: f64,
+) -> SpeculativeAllocation {
+    if candidates.is_empty() || batch_capacity == 0 || packed_budget == 0 {
+        return SpeculativeAllocation {
+            lanes: Vec::new(),
+            total_value: 0.0,
+            total_target_rows: 0,
+        };
+    }
+    let max_b = batch_capacity.min(packed_budget).min(candidates.len());
+    let mut order: Vec<usize> = (0..candidates.len()).collect();
+    order.sort_by(|&a, &b| {
+        let va = candidates[a].output_token_price + candidates[a].delivery_and_age_value;
+        let vb = candidates[b].output_token_price + candidates[b].delivery_and_age_value;
+        vb.total_cmp(&va).then_with(|| candidates[a].slot.cmp(&candidates[b].slot))
+    });
+
+    let active_n = max_b;
+    let mut widths = vec![1usize; active_n];
+    let mut used = active_n;
+    for i in 0..active_n {
+        let lane = &candidates[order[i]];
+        let extra_wanted = lane.ceiling.saturating_sub(1);
+        let extra_grant = extra_wanted.min(packed_budget.saturating_sub(used));
+        widths[i] += extra_grant;
+        used += extra_grant;
+    }
+
+    let mut total_value = 0.0;
+    let mut lanes = Vec::with_capacity(active_n);
+    for i in 0..active_n {
+        let lane = &candidates[order[i]];
+        let w = widths[i];
+        let expected_toks = lane.profile.expected_output(w, alpha, lane.ceiling);
+        total_value += expected_toks * lane.output_token_price + lane.delivery_and_age_value;
+        lanes.push((lane.request_index, w));
+    }
+
+    SpeculativeAllocation {
+        lanes,
+        total_value,
+        total_target_rows: used,
+    }
 }

@@ -7,13 +7,16 @@ use std::time::Duration;
 use prost::Message;
 use superalloy_forge::frontend::{ChatTemplate, NativeTokenizer};
 use superalloy_forge::{
-    serve, EngineConfig, EngineHandle, ModelLoadConfig, NativeModel, PolicyConfig, PolicyPreset,
-    DEFAULT_MIN_CACHED_TOKENS_PER_ACTIVE, DEFAULT_OPS_PER_CB_SPLIT,
+    parse_pool_address_kind, serve, EmbeddingTableRuntimeConfig, EmbeddingTableStorage,
+    EngineConfig, EngineHandle, KvCacheLimit, MemoryLimit, ModelLoadConfig, NativeModel,
+    PolicyConfig, PolicyPreset, PoolAddress, DEFAULT_MIN_CACHED_TOKENS_PER_ACTIVE,
+    DEFAULT_OPS_PER_CB_SPLIT,
 };
 use superalloy_ingot::proto::{CoreBody, DeploymentBody, PublisherMetadata, RankBody};
 use superalloy_ingot::{
-    inspect_json, sign_protected_core, write_directory_ingot, write_packed_ingot, ContainerForm,
-    CoreClaim, IngotContainer, NamedPayload, PublisherTrustStore, VerifiedCore,
+    build_inspect_report_with_options, inspect_json, inspect_json_with_options,
+    sign_protected_core, write_directory_ingot, write_packed_ingot, ContainerForm, CoreClaim,
+    IngotContainer, InspectOptions, InspectReport, NamedPayload, PublisherTrustStore, VerifiedCore,
 };
 use superalloy_temper::{
     CacheGeometry as TemperCacheGeometry, DiskStoreConfig, HostStoreBuilder, OffloadIdentity,
@@ -30,13 +33,38 @@ pub struct SessionConfig {
     pub trust_store: PublisherTrustStore,
     pub cache_dir: PathBuf,
     pub device_ordinal: u32,
+    pub memory_limit: Option<MemoryLimit>,
+    pub kv_cache_limit: KvCacheLimit,
+    pub served_model_name: Option<String>,
+    pub max_concurrency: Option<u32>,
+    pub verify_weights: bool,
+    pub prefix_cache_memory_bytes: u64,
     pub prefix_cache_disk: Option<PathBuf>,
     pub prefix_cache_disk_limit_bytes: u64,
+    pub prefix_cache_max_age: Option<Duration>,
+    pub prefix_cache_drain_on_shutdown: Option<Duration>,
+    pub prefix_cache_pool: Option<String>,
     pub ops_per_cb_split: u32,
     pub poison_scratch: bool,
     pub max_context_override: Option<u64>,
     pub min_cached_tokens_per_active: u64,
     pub scheduler_policy: PolicyPreset,
+    pub scheduler_terminal_value: Option<f64>,
+    pub scheduler_terminal_age_price: Option<f64>,
+    pub scheduler_checkpoint_extra_work_fraction: Option<f64>,
+    pub mtp_draft_tokens: Option<usize>,
+    pub mtp_adaptive_verification: Option<bool>,
+    pub mtp_adaptive_verification_alpha: Option<f64>,
+    pub embedding_table_storage: Option<EmbeddingTableStorage>,
+    pub embedding_table_cache_size: Option<u64>,
+    pub embedding_table_resident_scales: Option<bool>,
+    pub embedding_table_workers: Option<usize>,
+    pub hosts: Vec<String>,
+    pub rendezvous: Option<String>,
+    pub rank: Option<usize>,
+    pub agents_file: Option<PathBuf>,
+    pub controller_key: Option<PathBuf>,
+    pub stage_only: bool,
     pub api_key: Option<String>,
     pub queue_capacity: usize,
     pub drain_timeout: Duration,
@@ -49,17 +77,61 @@ impl SessionConfig {
             trust_store,
             cache_dir,
             device_ordinal: 0,
+            memory_limit: None,
+            kv_cache_limit: KvCacheLimit::Memory,
+            served_model_name: None,
+            max_concurrency: None,
+            verify_weights: false,
+            prefix_cache_memory_bytes: 0,
             prefix_cache_disk: None,
             prefix_cache_disk_limit_bytes: 16 * 1024 * 1024 * 1024, // 16 GiB default
+            prefix_cache_max_age: None,
+            prefix_cache_drain_on_shutdown: None,
+            prefix_cache_pool: None,
             ops_per_cb_split: DEFAULT_OPS_PER_CB_SPLIT,
             poison_scratch: false,
             max_context_override: None,
             min_cached_tokens_per_active: DEFAULT_MIN_CACHED_TOKENS_PER_ACTIVE,
             scheduler_policy: PolicyPreset::Balanced,
+            scheduler_terminal_value: None,
+            scheduler_terminal_age_price: None,
+            scheduler_checkpoint_extra_work_fraction: None,
+            mtp_draft_tokens: None,
+            mtp_adaptive_verification: None,
+            mtp_adaptive_verification_alpha: None,
+            embedding_table_storage: None,
+            embedding_table_cache_size: None,
+            embedding_table_resident_scales: None,
+            embedding_table_workers: None,
+            hosts: Vec::new(),
+            rendezvous: None,
+            rank: None,
+            agents_file: None,
+            controller_key: None,
+            stage_only: false,
             api_key: None,
             queue_capacity: 64,
             drain_timeout: Duration::from_secs(5),
         }
+    }
+
+    /// Resolve effective Tier 2 embedding table runtime configuration and validate constraints.
+    pub fn embedding_table_config(&self) -> Result<EmbeddingTableRuntimeConfig, SuperalloyError> {
+        let mut cfg = EmbeddingTableRuntimeConfig::default();
+        if let Some(s) = self.embedding_table_storage {
+            cfg.storage = s;
+        }
+        if let Some(sz) = self.embedding_table_cache_size {
+            cfg.cache_size_bytes = sz;
+        }
+        if let Some(rs) = self.embedding_table_resident_scales {
+            cfg.resident_scales = rs;
+        }
+        if let Some(w) = self.embedding_table_workers {
+            cfg.worker_threads = w;
+        }
+        cfg.validate()?;
+        Ok(cfg)
     }
 }
 
@@ -71,21 +143,99 @@ pub struct ServingSession {
 impl ServingSession {
     /// Open, cryptographically verify, load zero-JIT onto Metal 4, and start the P-core worker.
     pub fn start(cfg: SessionConfig) -> Result<Self, SuperalloyError> {
+        // Validate Tier 2 embedding table runtime configuration upfront.
+        let _embedding_cfg = cfg.embedding_table_config()?;
+
+        // Validate prefix-cache pool address (and probe local Unix broker socket when `unix:PATH`).
+        if let Some(ref pool_addr) = cfg.prefix_cache_pool {
+            match parse_pool_address_kind(pool_addr).map_err(SuperalloyError::Config)? {
+                PoolAddress::Unix(sock_path) => {
+                    #[cfg(unix)]
+                    {
+                        std::os::unix::net::UnixStream::connect(&sock_path).map_err(|e| {
+                            SuperalloyError::Config(format!(
+                                "failed to connect to temper prefix-cache pool at unix:{}: {e}",
+                                sock_path.display()
+                            ))
+                        })?;
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        return Err(SuperalloyError::Config(format!(
+                            "unix prefix-cache pool `{}` is not supported on this OS",
+                            sock_path.display()
+                        )));
+                    }
+                }
+                PoolAddress::TcpPlaintext(_) | PoolAddress::TcpTls(_) => {
+                    // Validated syntax; remote TCP/TLS pool transport is wired in M4/M5 lattice.
+                }
+            }
+        }
+
+        // Validate multi-Mac `lattice` flag dependencies before opening the core.
+        if (cfg.agents_file.is_some() || cfg.controller_key.is_some()) && cfg.hosts.is_empty() {
+            return Err(SuperalloyError::Config(
+                "--agents-file and --controller-key require --hosts".to_string(),
+            ));
+        }
+
         let verified = VerifiedCore::open(&cfg.ingot_path, &cfg.trust_store)?;
+
+        // Reject multi-Mac lattice flags cleanly when the ingot has no multi-rank deployment.
+        let requested_multi_rank = !cfg.hosts.is_empty()
+            || cfg.rank.is_some()
+            || cfg.rendezvous.is_some()
+            || cfg.stage_only;
+        if requested_multi_rank {
+            let has_multi_rank = verified
+                .deployments
+                .iter()
+                .any(|d| d.deployment.tensor_parallel > 1 || d.ranks.len() > 1);
+            if !has_multi_rank {
+                return Err(SuperalloyError::Config(
+                    "multi-host lattice options (--hosts/--rank/--rendezvous/--stage-only) require a multi-rank deployment in the ingot (this ingot contains only single-rank deployments)".to_string(),
+                ));
+            }
+            if let Some(rank_idx) = cfg.rank {
+                let rank_exists = verified
+                    .deployments
+                    .iter()
+                    .any(|d| d.ranks.iter().any(|r| r.rank as usize == rank_idx));
+                if !rank_exists {
+                    return Err(SuperalloyError::Config(format!(
+                        "requested --rank {rank_idx} does not exist in any deployment of this ingot"
+                    )));
+                }
+            }
+            if cfg.stage_only {
+                return Err(SuperalloyError::Config(
+                    "--stage-only multi-Mac core distribution requires TB5 RDMA lattice agents (M4/M5)"
+                        .to_string(),
+                ));
+            }
+        }
+
         let claimed_ns = verified
             .core_body
             .publisher
             .as_ref()
             .map(|p| p.namespace.clone())
             .unwrap_or_default();
-        let authorized = verified.authorize(&claimed_ns, true)?;
+        // Full streaming payload SHA-256 verification runs inside `NativeModel::load` when
+        // `cfg.verify_weights == true` (even if `.verified` cache already exists).
+        let authorized = verified.authorize(&claimed_ns, false)?;
 
         let load_cfg = ModelLoadConfig {
             device_ordinal: cfg.device_ordinal,
             deployment_id: None,
-            rank: 0,
+            rank: cfg.rank.unwrap_or(0) as u32,
             cache_dir: cfg.cache_dir.clone(),
             reserve_bytes_override: None,
+            memory_limit: cfg.memory_limit,
+            kv_cache_limit: cfg.kv_cache_limit,
+            max_concurrency_override: cfg.max_concurrency,
+            verify_weights: cfg.verify_weights,
             max_context_override: cfg.max_context_override,
             min_cached_tokens_per_active: cfg.min_cached_tokens_per_active,
             kv_pages_override: None,
@@ -110,8 +260,19 @@ impl ServingSession {
         let tokenizer = NativeTokenizer::from_authorized_core(&authorized, vocab_size, eos_ids)?;
         let chat_template = ChatTemplate::from_authorized_core(&authorized)?;
 
-        // Optional `temper` F_NOCACHE NVMe DiskStore (UMA-native: memory_bytes == 0).
-        let host_store = if let Some(disk_dir) = cfg.prefix_cache_disk {
+        // Optional `temper` F_NOCACHE NVMe DiskStore (UMA-native: memory_bytes == 0; non-zero
+        // `prefix_cache_memory_bytes` triggers the explicit UMA MemoryStore safety refusal).
+        let disk_cfg = if cfg.prefix_cache_disk_limit_bytes > 0 {
+            cfg.prefix_cache_disk.clone().map(|base_dir| DiskStoreConfig {
+                base_dir,
+                disk_limit_bytes: cfg.prefix_cache_disk_limit_bytes,
+                max_wave_pages: 64,
+                max_inflight_writes: 8,
+            })
+        } else {
+            None
+        };
+        let host_store = if cfg.prefix_cache_memory_bytes > 0 || disk_cfg.is_some() {
             let cache_geo = serving.cache_geometry.as_ref().ok_or_else(|| {
                 SuperalloyError::Forge(superalloy_forge::ForgeError::Contract(
                     "missing CacheGeometry for temper DiskStore".to_string(),
@@ -134,14 +295,9 @@ impl ServingSession {
             let offload_id = OffloadIdentity::derive(&serving.model_id, StateMode::Ordinary);
             HostStoreBuilder::build(
                 StoreConfig {
-                    memory_bytes: 0,
+                    memory_bytes: cfg.prefix_cache_memory_bytes,
                     allow_non_uma_memory_store: false,
-                    disk: Some(DiskStoreConfig {
-                        base_dir: disk_dir,
-                        disk_limit_bytes: cfg.prefix_cache_disk_limit_bytes,
-                        max_wave_pages: 64,
-                        max_inflight_writes: 8,
-                    }),
+                    disk: disk_cfg,
                 },
                 offload_id,
                 temper_geo,
@@ -150,6 +306,15 @@ impl ServingSession {
             None
         };
 
+        let policy = PolicyConfig::for_preset(cfg.scheduler_policy).with_overrides(
+            cfg.scheduler_terminal_value,
+            cfg.scheduler_terminal_age_price,
+            cfg.scheduler_checkpoint_extra_work_fraction,
+            cfg.mtp_draft_tokens,
+            cfg.mtp_adaptive_verification,
+            cfg.mtp_adaptive_verification_alpha,
+        );
+
         let engine = EngineHandle::start(
             model,
             tokenizer,
@@ -157,9 +322,20 @@ impl ServingSession {
             host_store,
             EngineConfig {
                 queue_capacity: cfg.queue_capacity,
-                policy: PolicyConfig::for_preset(cfg.scheduler_policy),
+                policy,
                 api_key: cfg.api_key,
-                drain_timeout: cfg.drain_timeout,
+                drain_timeout: cfg
+                    .prefix_cache_drain_on_shutdown
+                    .unwrap_or(cfg.drain_timeout),
+                served_model_name: cfg.served_model_name,
+                mtp_draft_tokens: cfg.mtp_draft_tokens,
+                mtp_adaptive_verification: cfg.mtp_adaptive_verification,
+                mtp_adaptive_verification_alpha: cfg.mtp_adaptive_verification_alpha,
+                prefix_cache_memory_bytes: cfg.prefix_cache_memory_bytes,
+                prefix_cache_disk_limit_bytes: cfg.prefix_cache_disk_limit_bytes,
+                prefix_cache_max_age: cfg.prefix_cache_max_age,
+                prefix_cache_drain_on_shutdown: cfg.prefix_cache_drain_on_shutdown,
+                prefix_cache_pool: cfg.prefix_cache_pool,
             },
         )?;
 
@@ -188,6 +364,27 @@ pub fn inspect_ingot_json(
 ) -> Result<String, SuperalloyError> {
     let verified = VerifiedCore::open(path, trust)?;
     Ok(inspect_json(&verified)?)
+}
+
+/// Inspect a signed ingot container with optional Tier 2 detail sections (`--memory-map`,
+/// `--graphs`, `--frontend`, `--all`) as JSON.
+pub fn inspect_ingot_json_with_options(
+    path: impl AsRef<Path>,
+    trust: &PublisherTrustStore,
+    options: InspectOptions,
+) -> Result<String, SuperalloyError> {
+    let verified = VerifiedCore::open(path, trust)?;
+    Ok(inspect_json_with_options(&verified, options)?)
+}
+
+/// Build a structured [`InspectReport`] for a verified ingot with optional Tier 2 sections.
+pub fn build_ingot_inspect_report(
+    path: impl AsRef<Path>,
+    trust: &PublisherTrustStore,
+    options: InspectOptions,
+) -> Result<InspectReport, SuperalloyError> {
+    let verified = VerifiedCore::open(path, trust)?;
+    Ok(build_inspect_report_with_options(&verified, options)?)
 }
 
 /// Read unverified claims from an ingot without requiring trust (useful before adding a key).

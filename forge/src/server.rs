@@ -135,6 +135,21 @@ fn error_response(err: ForgeError) -> Response {
     (status, Json(body)).into_response()
 }
 
+fn resolve_requested_model(
+    engine: &EngineHandle,
+    requested: Option<&str>,
+) -> Result<String, ForgeError> {
+    match requested {
+        None | Some("") => Ok(engine.info.primary_model_id().to_string()),
+        Some(name) if engine.info.matches_model_name(name) => Ok(name.to_string()),
+        Some(name) => Err(ForgeError::InvalidRequest(format!(
+            "model `{name}` not found (serving `{}` / canonical `{}`)",
+            engine.info.primary_model_id(),
+            engine.info.model_id
+        ))),
+    }
+}
+
 // ============================================================================
 // Health, Metrics, Models, Ollama Tags/Show
 // ============================================================================
@@ -145,7 +160,7 @@ async fn health_handler(State(engine): State<EngineHandle>) -> Response {
             StatusCode::OK,
             Json(json!({
                 "status": "ok",
-                "model": engine.info.model_id,
+                "model": engine.info.primary_model_id(),
                 "poisoned": false,
                 "draining": false,
             })),
@@ -156,7 +171,7 @@ async fn health_handler(State(engine): State<EngineHandle>) -> Response {
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({
                 "status": "unhealthy",
-                "model": engine.info.model_id,
+                "model": engine.info.primary_model_id(),
                 "poisoned": engine.is_poisoned(),
                 "draining": engine.is_draining(),
                 "reason": engine.poison_reason(),
@@ -186,11 +201,13 @@ async fn list_models_handler(
     Json(json!({
         "object": "list",
         "data": [{
-            "id": engine.info.model_id,
+            "id": engine.info.primary_model_id(),
+            "canonical_model_id": engine.info.model_id,
             "object": "model",
             "created": 0,
             "owned_by": "superalloy",
             "max_model_len": engine.info.effective_max_context,
+            "max_concurrency": engine.info.max_active,
             "prefill_chunk_size": engine.info.prefill_chunk_size,
             "page_tokens": engine.info.page_tokens,
             "speculative_method": engine.info.speculative_method,
@@ -208,7 +225,7 @@ async fn get_model_handler(
     if let Err(e) = check_auth(&engine, &headers) {
         return error_response(e);
     }
-    if model != engine.info.model_id && model != engine.info.identity {
+    if !engine.info.matches_model_name(&model) {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({"error": {"message": format!("model `{model}` not found")}})),
@@ -216,11 +233,13 @@ async fn get_model_handler(
             .into_response();
     }
     Json(json!({
-        "id": engine.info.model_id,
+        "id": engine.info.primary_model_id(),
+        "canonical_model_id": engine.info.model_id,
         "object": "model",
         "created": 0,
         "owned_by": "superalloy",
         "max_model_len": engine.info.effective_max_context,
+        "max_concurrency": engine.info.max_active,
         "prefill_chunk_size": engine.info.prefill_chunk_size,
         "page_tokens": engine.info.page_tokens,
         "speculative_method": engine.info.speculative_method,
@@ -236,10 +255,11 @@ async fn ollama_tags_handler(
     if let Err(e) = check_auth(&engine, &headers) {
         return error_response(e);
     }
+    let primary = engine.info.primary_model_id();
     Json(json!({
         "models": [{
-            "name": engine.info.model_id,
-            "model": engine.info.model_id,
+            "name": primary,
+            "model": primary,
             "details": {
                 "format": "superalloy-ingot",
                 "family": engine.info.identity,
@@ -266,10 +286,7 @@ async fn ollama_show_handler(
         return error_response(e);
     }
     let requested = req.model.or(req.name).unwrap_or_default();
-    if !requested.is_empty()
-        && requested != engine.info.model_id
-        && requested != engine.info.identity
-    {
+    if !requested.is_empty() && !engine.info.matches_model_name(&requested) {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({"error": format!("model `{requested}` not found")})),
@@ -277,7 +294,7 @@ async fn ollama_show_handler(
             .into_response();
     }
     Json(json!({
-        "modelfile": format!("FROM {}", engine.info.model_id),
+        "modelfile": format!("FROM {}", engine.info.primary_model_id()),
         "details": {
             "format": "superalloy-ingot",
             "family": engine.info.identity,
@@ -558,7 +575,10 @@ async fn chat_completions_handler(
         .or(req.max_tokens)
         .unwrap_or(256)
         .max(1);
-    let model_name = req.model.unwrap_or_else(|| engine.info.model_id.clone());
+    let model_name = match resolve_requested_model(&engine, req.model.as_deref()) {
+        Ok(m) => m,
+        Err(e) => return error_response(e),
+    };
     let infer = InferenceRequest {
         prompt_tokens: rendered.tokens,
         max_output_tokens: max_output,
@@ -887,7 +907,10 @@ async fn completions_handler(
         Err(e) => return error_response(e),
     };
     let tokens = engine.tokenizer.encode(&req.prompt);
-    let model_name = req.model.unwrap_or_else(|| engine.info.model_id.clone());
+    let model_name = match resolve_requested_model(&engine, req.model.as_deref()) {
+        Ok(m) => m,
+        Err(e) => return error_response(e),
+    };
     let infer = InferenceRequest {
         prompt_tokens: tokens,
         max_output_tokens: req.max_tokens.unwrap_or(128).max(1),
@@ -1122,7 +1145,10 @@ async fn responses_http_handler(
         None => None,
     };
 
-    let model_name = req.model.unwrap_or_else(|| engine.info.model_id.clone());
+    let model_name = match resolve_requested_model(&engine, req.model.as_deref()) {
+        Ok(m) => m,
+        Err(e) => return error_response(e),
+    };
     let infer = InferenceRequest {
         prompt_tokens: rendered.tokens,
         max_output_tokens: req.max_output_tokens.unwrap_or(256).max(1),
@@ -1378,6 +1404,22 @@ async fn handle_responses_websocket(mut socket: WebSocket, engine: EngineHandle)
             grammar: None,
             image_tensor_bytes: None,
         };
+        let ws_model_name = match resolve_requested_model(
+            &engine,
+            payload.get("model").and_then(Value::as_str),
+        ) {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = socket
+                    .send(WsMessage::Text(
+                        json!({"type": "error", "message": e.to_string()})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await;
+                continue;
+            }
+        };
         let (req_id, mut rx) = match engine.submit(infer) {
             Ok(p) => p,
             Err(e) => {
@@ -1396,7 +1438,7 @@ async fn handle_responses_websocket(mut socket: WebSocket, engine: EngineHandle)
             .send(WsMessage::Text(
                 json!({
                     "type": "response.created",
-                    "response": {"id": resp_id, "model": engine.info.model_id, "status": "in_progress"}
+                    "response": {"id": resp_id, "model": ws_model_name, "status": "in_progress"}
                 })
                 .to_string()
                 .into(),
@@ -1436,7 +1478,7 @@ async fn handle_responses_websocket(mut socket: WebSocket, engine: EngineHandle)
                                 "type": "response.completed",
                                 "response": {
                                     "id": resp_id,
-                                    "model": engine.info.model_id,
+                                    "model": ws_model_name,
                                     "status": "completed",
                                     "output_text": acc,
                                     "usage": {
@@ -1592,7 +1634,10 @@ async fn messages_handler(
         Ok(r) => r,
         Err(e) => return error_response(e),
     };
-    let model_name = req.model.unwrap_or_else(|| engine.info.model_id.clone());
+    let model_name = match resolve_requested_model(&engine, req.model.as_deref()) {
+        Ok(m) => m,
+        Err(e) => return error_response(e),
+    };
     let infer = InferenceRequest {
         prompt_tokens: rendered.tokens,
         max_output_tokens: req.max_tokens.unwrap_or(256).max(1),

@@ -3,6 +3,7 @@
 //! hardware `doctor` diagnostics, and zero-Python `forge` serving sessions.
 
 pub mod cache;
+pub mod config;
 pub mod doctor;
 pub mod error;
 pub mod hub;
@@ -10,11 +11,13 @@ pub mod session;
 pub mod trust;
 
 pub use cache::{CacheVerificationResult, CachedModelSummary, GcReport, ModelCacheManager};
+pub use config::{default_config_path, SuperalloyConfig};
 pub use doctor::{run_doctor, DoctorReport};
 pub use error::SuperalloyError;
 pub use hub::{DownloadPlan, HubClient, HubConfig, HubCoreRef};
 pub use session::{
-    inspect_ingot_json, inspect_unverified_claim, sign_ingot_file, ServingSession, SessionConfig,
+    build_ingot_inspect_report, inspect_ingot_json, inspect_ingot_json_with_options,
+    inspect_unverified_claim, sign_ingot_file, ServingSession, SessionConfig,
 };
 pub use trust::{
     default_cache_dir, default_trust_path, encode_signing_key_pem, load_signing_key,

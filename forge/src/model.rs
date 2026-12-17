@@ -23,12 +23,15 @@ use superalloy_quench::{
 };
 
 use crate::error::ForgeError;
+use crate::limits::{KvCacheLimit, MemoryLimit};
 use crate::program_format::{
     SerializedProgram, SerializedProgramBundle, SymbolicArg, SymbolicOp, PROGRAM_BUNDLE_VERSION,
 };
 
 /// Metal driver safety margin preserved when sizing dynamic `STATE_ROWS` and `KV_PAGES` (64 MiB).
 pub const METAL_DRIVER_MARGIN_BYTES: u64 = 64 * 1024 * 1024;
+/// Minimum Apple Silicon UMA runtime headroom (1 GiB) preserved so macOS never swaps.
+pub const UMA_RUNTIME_HEADROOM_BYTES: u64 = 1024 * 1024 * 1024;
 /// Default minimum cached tokens required per active request slot (`PLAN.md §2`).
 pub const DEFAULT_MIN_CACHED_TOKENS_PER_ACTIVE: u64 = 8_192;
 /// Default M0.4 winning command-buffer split cadence (`direct_cb_split_250`).
@@ -49,6 +52,14 @@ pub struct ModelLoadConfig {
     pub rank: u32,
     pub cache_dir: PathBuf,
     pub reserve_bytes_override: Option<u64>,
+    /// Per-device serving budget (`30G`), free reserve (`-8G`), or working-set fraction (`0.8`).
+    pub memory_limit: Option<MemoryLimit>,
+    /// KV pool sizing strategy: fill remaining memory, 1x context, or concurrency x context.
+    pub kv_cache_limit: KvCacheLimit,
+    /// Optional runtime concurrency cap (`1..=contract.max_active`).
+    pub max_concurrency_override: Option<u32>,
+    /// Run full streaming SHA-256 verification of every payload via `container.hash_payload`.
+    pub verify_weights: bool,
     pub max_context_override: Option<u64>,
     /// Minimum cached tokens per active request (defaults to `8_192`; explicit test override allowed).
     pub min_cached_tokens_per_active: u64,
@@ -70,6 +81,10 @@ impl Default for ModelLoadConfig {
             rank: 0,
             cache_dir: std::env::temp_dir().join("superalloy_verified_cache"),
             reserve_bytes_override: None,
+            memory_limit: None,
+            kv_cache_limit: KvCacheLimit::Memory,
+            max_concurrency_override: None,
+            verify_weights: false,
             max_context_override: None,
             min_cached_tokens_per_active: DEFAULT_MIN_CACHED_TOKENS_PER_ACTIVE,
             kv_pages_override: None,
@@ -102,6 +117,8 @@ pub struct PreparedProgram {
 /// Resolved dynamic cache capacities sized once at `NativeModel::load`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DynamicCacheSizing {
+    /// Effective active request concurrency (`1..=contract.max_active`).
+    pub effective_max_active: u32,
     /// Total rows in `ContinuationPool` (row `0` = immutable zeroed null row,
     /// `1..=execution_rows` = live request slots, rest = snapshot rows).
     pub total_state_rows: u32,
@@ -114,6 +131,7 @@ pub struct DynamicCacheSizing {
     pub page_tokens: u64,
     pub page_bytes_total: u64,
     pub effective_max_context: u64,
+    pub kv_cache_limit: KvCacheLimit,
 }
 
 /// Resolved ABI 6 transport buffer locations (`frame_index`, `submission_sequence`, `completion_records`).
@@ -210,6 +228,12 @@ impl NativeModel {
         );
         prepared.validate()?;
 
+        // 1b. When `--verify-weights` is requested, stream-verify SHA-256 of every payload
+        //     via `container.hash_payload(&pid)` (4 MiB chunks) even if `.verified` cache exists.
+        if config.verify_weights {
+            verify_all_payload_hashes(authorized)?;
+        }
+
         // 2. Open Metal 4 device & command queue.
         let device = Device::open(config.device_ordinal)?;
         let device_info = device.info()?;
@@ -280,9 +304,9 @@ impl NativeModel {
             allocations.insert(alloc.id, live);
         }
 
-        // 5. Compute dynamic STATE_ROWS & KV_PAGES sizing respecting reserve_bytes + 64 MiB margin
-        //    and >= min_cached_tokens_per_active per active request.
-        let sizing = compute_dynamic_sizing(
+        // 5. Compute dynamic STATE_ROWS & KV_PAGES sizing respecting `--memory-limit`,
+        //    `--kv-cache-limit`, `--max-concurrency`, and Apple Silicon UMA headroom.
+        let sizing = plan_dynamic_sizing(
             &serving,
             &dynamic_specs,
             &device_info,
@@ -890,20 +914,80 @@ fn try_zero_copy_mmap_payload(
     Ok(Some(buf))
 }
 
-fn compute_dynamic_sizing(
+/// Stream-verify SHA-256 digests of every payload referenced by an [`AuthorizedCore`]
+/// using `container.hash_payload(&pid)` (4 MiB chunked `F_NOCACHE` streaming).
+fn verify_all_payload_hashes(authorized: &AuthorizedCore) -> Result<(), ForgeError> {
+    let mut checked = HashSet::new();
+    let all_descs = authorized
+        .core_body()
+        .payloads
+        .iter()
+        .chain(authorized.deployments().iter().flat_map(|d| {
+            d.deployment
+                .payloads
+                .iter()
+                .chain(d.ranks.iter().flat_map(|r| r.payloads.iter()))
+        }));
+    for desc in all_descs {
+        let pid: [u8; 32] = desc.id.as_slice().try_into().map_err(|_| {
+            ForgeError::Contract("PayloadDescriptor.id must be 32 bytes".to_string())
+        })?;
+        if checked.insert(pid) {
+            let actual = authorized.container().hash_payload(&pid)?;
+            if actual != pid {
+                return Err(ForgeError::Contract(format!(
+                    "weight verification failed: payload {} SHA-256 mismatch",
+                    hex::encode(pid)
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Plan dynamic `STATE_ROWS` and `KV_PAGES` capacities under Apple Silicon UMA working-set
+/// limits, `--memory-limit`, `--kv-cache-limit`, and `--max-concurrency`.
+///
+/// On Apple Silicon UMA, `total_uma = device_info.recommended_max_working_set_bytes`:
+/// - `MemoryLimit::Reserve(r)` leaves `r + 1 GiB` runtime headroom below `total_uma`.
+/// - `MemoryLimit::Bytes(b)` and `MemoryLimit::Fraction(f)` cap total occupied Metal memory
+///   (fixed weights + scratch + runtime headroom + state + KV) at `cap`, returning
+///   [`ForgeError::Capacity`] if fixed resources + headroom alone exceed `cap`.
+/// - `DynamicSizing.maximum == 0` is treated as uncapped (`u64::MAX`), never `0` pages.
+/// - `effective_max_context` shrinks to `min(requested_max_context, total_kv_pages * page_tokens)`
+///   when KV planes are present so `/v1/models` `max_model_len` and admission reflect live KV capacity.
+pub fn plan_dynamic_sizing(
     serving: &ServingContract,
     dynamic_specs: &[&Allocation],
     device_info: &DeviceInfo,
     fixed_bytes: u64,
     config: &ModelLoadConfig,
 ) -> Result<DynamicCacheSizing, ForgeError> {
+    if let Some(limit) = config.memory_limit {
+        limit.validate().map_err(ForgeError::Capacity)?;
+    }
+
     let continuation = serving
         .continuation
         .as_ref()
         .ok_or_else(|| ForgeError::Contract("missing ContinuationLayout".to_string()))?;
-    let max_active = serving.max_active;
+
+    let contract_max_active = serving.max_active.max(1);
+    let effective_max_active = match config.max_concurrency_override {
+        Some(n) => {
+            let n64 = u64::from(n);
+            if n64 == 0 || n64 > contract_max_active {
+                return Err(ForgeError::Capacity(format!(
+                    "runtime concurrency {n64} must be 1 through the captured maximum {contract_max_active}"
+                )));
+            }
+            n64
+        }
+        None => contract_max_active,
+    };
+
     let state_rows_per_req = continuation.state_rows_per_request.max(1);
-    let execution_state_rows = (max_active * state_rows_per_req) as u32;
+    let execution_state_rows = (effective_max_active * state_rows_per_req) as u32;
     let first_snapshot_row = 1 + execution_state_rows;
 
     let mut state_row_bytes: u64 = 0;
@@ -916,12 +1000,14 @@ fn compute_dynamic_sizing(
         match DynamicCapacityGroup::try_from(dyn_s.group) {
             Ok(DynamicCapacityGroup::StateRows) => {
                 state_row_bytes = state_row_bytes.saturating_add(dyn_s.unit_bytes);
+                // DynamicSizing.maximum == 0 means uncapped (u64::MAX), NOT 0 rows!
                 if dyn_s.maximum > 0 {
                     state_row_max = state_row_max.min(dyn_s.maximum);
                 }
             }
             Ok(DynamicCapacityGroup::KvPages) => {
                 page_bytes_total = page_bytes_total.saturating_add(dyn_s.unit_bytes);
+                // DynamicSizing.maximum == 0 means uncapped (u64::MAX), NOT 0 pages!
                 if dyn_s.maximum > 0 {
                     kv_pages_max = kv_pages_max.min(dyn_s.maximum);
                 }
@@ -933,20 +1019,57 @@ fn compute_dynamic_sizing(
         state_row_bytes = continuation.row_bytes;
     }
 
-    let reserve_bytes = config
-        .reserve_bytes_override
-        .or(serving.reserve_bytes)
-        .unwrap_or(0);
-    let working_set = device_info.recommended_max_working_set_bytes;
-    let available = working_set
-        .saturating_sub(fixed_bytes)
-        .saturating_sub(reserve_bytes)
-        .saturating_sub(METAL_DRIVER_MARGIN_BYTES);
+    let total_uma = device_info.recommended_max_working_set_bytes;
+    let headroom = UMA_RUNTIME_HEADROOM_BYTES.max(METAL_DRIVER_MARGIN_BYTES);
 
-    // Minimum required state rows: row 0 (null) + execution rows + at least max_active snapshot rows.
-    let min_state_rows = (1 + execution_state_rows + max_active as u32).max(2);
-    let default_state_rows = (min_state_rows * 4)
+    let available = match config.memory_limit {
+        Some(MemoryLimit::Reserve(reserve)) => {
+            let reserve_plus_headroom = reserve.checked_add(headroom).ok_or_else(|| {
+                ForgeError::Capacity("memory reserve overflows the device budget".to_string())
+            })?;
+            total_uma
+                .saturating_sub(fixed_bytes)
+                .saturating_sub(reserve_plus_headroom)
+        }
+        Some(limit @ (MemoryLimit::Bytes(_) | MemoryLimit::Fraction(_))) => {
+            let cap = limit
+                .occupied_bytes(total_uma)
+                .expect("Bytes/Fraction always yields an occupied cap");
+            let required = fixed_bytes.checked_add(headroom).ok_or_else(|| {
+                ForgeError::Capacity("loaded memory footprint overflows the device budget".to_string())
+            })?;
+            let cap_remaining = cap.checked_sub(required).ok_or_else(|| {
+                ForgeError::Capacity(format!(
+                    "memory limit is {cap} bytes, but loaded model resources ({fixed_bytes} B) and UMA runtime headroom ({headroom} B) require {required} bytes"
+                ))
+            })?;
+            let working_set_remaining = total_uma
+                .saturating_sub(fixed_bytes)
+                .saturating_sub(headroom);
+            working_set_remaining.min(cap_remaining)
+        }
+        None => {
+            let default_reserve = config
+                .reserve_bytes_override
+                .or(serving.reserve_bytes)
+                .unwrap_or(0);
+            let total_reserve = default_reserve.saturating_add(headroom);
+            total_uma
+                .saturating_sub(fixed_bytes)
+                .saturating_sub(total_reserve)
+        }
+    };
+
+    // Minimum required state rows: row 0 (null) + execution rows + at least effective_max_active snapshot rows.
+    let min_state_rows = (1 + execution_state_rows + effective_max_active as u32).max(2);
+    let max_state_rows_by_budget = if state_row_bytes > 0 {
+        (available / state_row_bytes).min(u64::from(u32::MAX)) as u32
+    } else {
+        u32::MAX
+    };
+    let default_state_rows = (min_state_rows.saturating_mul(4))
         .min(state_row_max.min(u64::from(u32::MAX)) as u32)
+        .min(max_state_rows_by_budget.max(min_state_rows))
         .max(min_state_rows);
     let total_state_rows = config.state_rows_override.unwrap_or(default_state_rows);
     if total_state_rows < 2 || total_state_rows <= execution_state_rows {
@@ -955,9 +1078,17 @@ fn compute_dynamic_sizing(
         )));
     }
     let state_bytes_needed = u64::from(total_state_rows).saturating_mul(state_row_bytes);
+    if config.state_rows_override.is_none()
+        && config.kv_pages_override.is_none()
+        && state_bytes_needed > available
+    {
+        return Err(ForgeError::Capacity(format!(
+            "available UMA budget ({available} B) is insufficient for {total_state_rows} state rows ({state_bytes_needed} B)"
+        )));
+    }
 
     let kv_budget = available.saturating_sub(state_bytes_needed);
-    let effective_max_context = config
+    let requested_max_context = config
         .max_context_override
         .unwrap_or(serving.max_sequence_tokens)
         .min(serving.max_sequence_tokens);
@@ -967,29 +1098,73 @@ fn compute_dynamic_sizing(
     } else if page_bytes_total == 0 {
         0
     } else {
+        let mode_cap_pages = match config.kv_cache_limit {
+            KvCacheLimit::Memory => u64::MAX,
+            KvCacheLimit::Context => {
+                if requested_max_context == 0 || serving.page_tokens == 0 {
+                    return Err(ForgeError::Capacity(
+                        "KV cache limit requires positive context and page_tokens".to_string(),
+                    ));
+                }
+                requested_max_context.div_ceil(serving.page_tokens)
+            }
+            KvCacheLimit::Concurrency => {
+                if requested_max_context == 0 || serving.page_tokens == 0 {
+                    return Err(ForgeError::Capacity(
+                        "KV cache limit requires positive context and page_tokens".to_string(),
+                    ));
+                }
+                let one_ctx = requested_max_context.div_ceil(serving.page_tokens);
+                effective_max_active.checked_mul(one_ctx).ok_or_else(|| {
+                    ForgeError::Capacity("KV cache limit overflows page capacity".to_string())
+                })?
+            }
+        };
         let budget_pages = kv_budget / page_bytes_total;
-        let capped = budget_pages.min(kv_pages_max).min(u64::from(u32::MAX));
+        let capped = budget_pages
+            .min(kv_pages_max)
+            .min(mode_cap_pages)
+            .min(u64::from(u32::MAX));
         capped as u32
     };
 
-    // Enforce >= min_cached_tokens_per_active tokens per active request (8,192 default).
+    // Enforce minimum KV capacity:
+    // - Always require at least `effective_max_active` pages when KV planes exist.
+    // - Under default unbounded Memory mode (no explicit `--memory-limit` or non-Memory KV mode),
+    //   enforce >= `min_cached_tokens_per_active` per active request.
     if page_bytes_total > 0 {
-        let min_required_tokens = max_active.saturating_mul(config.min_cached_tokens_per_active);
         let actual_cached_tokens = u64::from(total_kv_pages).saturating_mul(serving.page_tokens);
-        if actual_cached_tokens < min_required_tokens {
+        let min_pages_for_active = effective_max_active.max(1);
+        if u64::from(total_kv_pages) < min_pages_for_active {
             return Err(ForgeError::Capacity(format!(
-                "KV_PAGES budget yields {actual_cached_tokens} cached tokens ({total_kv_pages} pages x {} tok/page), below required {} tokens ({} active x {} tok/active)",
-                serving.page_tokens,
-                min_required_tokens,
-                max_active,
-                config.min_cached_tokens_per_active
+                "KV_PAGES budget yields {total_kv_pages} pages ({actual_cached_tokens} tokens), below minimum {min_pages_for_active} pages for concurrency {effective_max_active}"
             )));
         }
+        if config.memory_limit.is_none() && config.kv_cache_limit == KvCacheLimit::Memory {
+            let min_required_tokens =
+                effective_max_active.saturating_mul(config.min_cached_tokens_per_active);
+            if actual_cached_tokens < min_required_tokens {
+                return Err(ForgeError::Capacity(format!(
+                    "KV_PAGES budget yields {actual_cached_tokens} cached tokens ({total_kv_pages} pages x {} tok/page), below required {} tokens ({} active x {} tok/active)",
+                    serving.page_tokens,
+                    min_required_tokens,
+                    effective_max_active,
+                    config.min_cached_tokens_per_active
+                )));
+            }
+        }
     }
+
+    let effective_max_context = if page_bytes_total > 0 {
+        requested_max_context.min(u64::from(total_kv_pages).saturating_mul(serving.page_tokens))
+    } else {
+        requested_max_context
+    };
 
     let snapshot_rows = total_state_rows - first_snapshot_row;
 
     Ok(DynamicCacheSizing {
+        effective_max_active: effective_max_active as u32,
         total_state_rows,
         execution_state_rows,
         first_snapshot_row,
@@ -999,6 +1174,7 @@ fn compute_dynamic_sizing(
         page_tokens: serving.page_tokens,
         page_bytes_total,
         effective_max_context,
+        kv_cache_limit: config.kv_cache_limit,
     })
 }
 
@@ -1386,4 +1562,177 @@ pub fn write_allocation_bytes(
         ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr().add(off), src.len());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use superalloy_ingot::proto::{ContinuationLayout, DynamicSizing};
+
+    fn synthetic_device(working_set_gib: u64) -> DeviceInfo {
+        DeviceInfo {
+            name: "Apple M5 Pro".to_string(),
+            supports_metal4: true,
+            supports_apple10_nax: true,
+            supports_placement_sparse: false,
+            recommended_max_working_set_bytes: working_set_gib << 30,
+            current_allocated_bytes: 0,
+            max_buffer_length: 32 << 30,
+            timestamp_frequency_hz: 24_000_000,
+        }
+    }
+
+    fn synthetic_serving(max_active: u64, max_seq: u64, page_tokens: u64) -> ServingContract {
+        ServingContract {
+            model_id: "org/test".to_string(),
+            identity: "test".to_string(),
+            execution_abi: 6,
+            model_contract_version: 3,
+            payload_format_version: 2,
+            vocab: None,
+            sampling_defaults: None,
+            vision: None,
+            frontend: None,
+            cache_geometry: None,
+            continuation: Some(ContinuationLayout {
+                row_bytes: 1 << 20, // 1 MiB/row
+                state_rows_per_request: 1,
+                regions: vec![],
+            }),
+            max_active,
+            max_sequence_tokens: max_seq,
+            prefill_chunk_size: 512,
+            page_tokens,
+            completion_token_capacity: 8,
+            reserve_bytes: None,
+            embedding_tables: vec![],
+            graphs: vec![],
+            startup_tuning: vec![],
+            tensors: vec![],
+            core_parameters: vec![],
+            speculative: None,
+        }
+    }
+
+    fn dyn_alloc(id: u32, group: DynamicCapacityGroup, unit_bytes: u64, maximum: u64) -> Allocation {
+        Allocation {
+            id,
+            name: format!("dyn_{id}"),
+            storage_class: StorageClass::RetainedStorage as i32,
+            nbytes: 0,
+            alignment: 16384,
+            sizing: Some(DynamicSizing {
+                group: group as i32,
+                unit_bytes,
+                maximum,
+            }),
+            relocations: vec![],
+        }
+    }
+
+    #[test]
+    fn plan_dynamic_sizing_handles_uncapped_zero_max_and_limits() {
+        let dev = synthetic_device(52); // 52 GiB working set
+        let serving = synthetic_serving(4, 131_072, 64); // 128k max ctx, 64 tok/page
+        // 4 MiB per KV page, maximum = 0 (uncapped!), 1 MiB per state row, maximum = 0
+        let kv_alloc = dyn_alloc(1, DynamicCapacityGroup::KvPages, 4 << 20, 0);
+        let st_alloc = dyn_alloc(2, DynamicCapacityGroup::StateRows, 1 << 20, 0);
+        let specs = [&kv_alloc, &st_alloc];
+        let fixed_bytes = 32 << 30; // 32 GiB weights
+
+        // 1. Default Memory mode: maximum == 0 MUST be uncapped (NOT 0 pages!).
+        let s_default =
+            plan_dynamic_sizing(&serving, &specs, &dev, fixed_bytes, &ModelLoadConfig::default())
+                .expect("default sizing");
+        assert!(s_default.total_kv_pages > 4000);
+        assert_eq!(s_default.effective_max_context, 131_072);
+        assert_eq!(s_default.effective_max_active, 4);
+
+        // 2. Tight Bytes limit (35 GiB = 32 GiB weights + 1 GiB headroom + 2 GiB remaining)
+        //    shrinks total_kv_pages and effective_max_context automatically!
+        let cfg_bytes = ModelLoadConfig {
+            memory_limit: Some(MemoryLimit::Bytes(35 << 30)),
+            ..ModelLoadConfig::default()
+        };
+        let s_bytes = plan_dynamic_sizing(&serving, &specs, &dev, fixed_bytes, &cfg_bytes)
+            .expect("tight bytes sizing");
+        // ~2 GiB - 36 MiB state rows => ~503 pages * 64 tok = ~32,192 tokens < 131,072
+        assert!(s_bytes.total_kv_pages > 450 && s_bytes.total_kv_pages <= 512);
+        assert_eq!(
+            s_bytes.effective_max_context,
+            u64::from(s_bytes.total_kv_pages) * 64
+        );
+        assert!(s_bytes.effective_max_context < 131_072);
+
+        // 3. Bytes limit below fixed weights + headroom fails with Capacity error.
+        let cfg_too_small = ModelLoadConfig {
+            memory_limit: Some(MemoryLimit::Bytes(32 << 30)),
+            ..ModelLoadConfig::default()
+        };
+        assert!(matches!(
+            plan_dynamic_sizing(&serving, &specs, &dev, fixed_bytes, &cfg_too_small),
+            Err(ForgeError::Capacity(_))
+        ));
+
+        // 4. Reserve limit (-16G => leaves 16 GiB + 1 GiB headroom = 17 GiB free => 3 GiB for state+KV).
+        let cfg_res = ModelLoadConfig {
+            memory_limit: Some(MemoryLimit::Reserve(16 << 30)),
+            ..ModelLoadConfig::default()
+        };
+        let s_res = plan_dynamic_sizing(&serving, &specs, &dev, fixed_bytes, &cfg_res)
+            .expect("reserve sizing");
+        assert!(s_res.total_kv_pages > s_bytes.total_kv_pages);
+        assert!(s_res.total_kv_pages < s_default.total_kv_pages);
+
+        // 5. Fraction limit (0.75 of 52 GiB = 39 GiB => 6 GiB for state+KV).
+        let cfg_frac = ModelLoadConfig {
+            memory_limit: Some(MemoryLimit::Fraction(0.75)),
+            ..ModelLoadConfig::default()
+        };
+        let s_frac = plan_dynamic_sizing(&serving, &specs, &dev, fixed_bytes, &cfg_frac)
+            .expect("fraction sizing");
+        assert!(s_frac.total_kv_pages > 1400 && s_frac.total_kv_pages <= 1536);
+
+        // 6. KvCacheLimit::Context caps to 1x context (ceil(16384 / 64) = 256 pages).
+        let cfg_ctx = ModelLoadConfig {
+            kv_cache_limit: KvCacheLimit::Context,
+            max_context_override: Some(16_384),
+            ..ModelLoadConfig::default()
+        };
+        let s_ctx = plan_dynamic_sizing(&serving, &specs, &dev, fixed_bytes, &cfg_ctx)
+            .expect("context mode sizing");
+        assert_eq!(s_ctx.total_kv_pages, 256);
+        assert_eq!(s_ctx.effective_max_context, 16_384);
+
+        // 7. KvCacheLimit::Concurrency with max_concurrency_override = 2 caps to 2 * 256 = 512 pages.
+        let cfg_conc = ModelLoadConfig {
+            kv_cache_limit: KvCacheLimit::Concurrency,
+            max_context_override: Some(16_384),
+            max_concurrency_override: Some(2),
+            ..ModelLoadConfig::default()
+        };
+        let s_conc = plan_dynamic_sizing(&serving, &specs, &dev, fixed_bytes, &cfg_conc)
+            .expect("concurrency mode sizing");
+        assert_eq!(s_conc.effective_max_active, 2);
+        assert_eq!(s_conc.total_kv_pages, 512);
+        assert_eq!(s_conc.effective_max_context, 16_384);
+
+        // 8. Invalid max_concurrency_override (0 or > contract.max_active) fails cleanly.
+        let cfg_bad0 = ModelLoadConfig {
+            max_concurrency_override: Some(0),
+            ..ModelLoadConfig::default()
+        };
+        assert!(matches!(
+            plan_dynamic_sizing(&serving, &specs, &dev, fixed_bytes, &cfg_bad0),
+            Err(ForgeError::Capacity(_))
+        ));
+        let cfg_bad5 = ModelLoadConfig {
+            max_concurrency_override: Some(5),
+            ..ModelLoadConfig::default()
+        };
+        assert!(matches!(
+            plan_dynamic_sizing(&serving, &specs, &dev, fixed_bytes, &cfg_bad5),
+            Err(ForgeError::Capacity(_))
+        ));
+    }
 }

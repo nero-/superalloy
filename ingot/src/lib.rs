@@ -27,8 +27,9 @@ pub use executable::{
     EXECUTABLE_MAX_WINDOW_LOG, MAX_EXECUTABLE_NBYTES,
 };
 pub use inspect::{
-    build_inspect_report, inspect_json, DeploymentInspect, InspectReport, RankInspect,
-    SpeculativeInspect,
+    build_inspect_report, build_inspect_report_with_options, inspect_json,
+    inspect_json_with_options, AllocationInspect, DeploymentInspect, FrontendInspect,
+    GraphInspect, InspectOptions, InspectReport, RankInspect, SpeculativeInspect, TensorInspect,
 };
 pub use safetensors::{
     materialize_allocation, materialize_allocation_into, write_aligned_safetensors,
