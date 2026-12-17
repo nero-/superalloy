@@ -77,3 +77,38 @@ pub fn current_thread_qos() -> Result<(ThreadQosClass, i32), FluxError> {
     }
     Ok((ThreadQosClass::from_raw(raw_class), rel_prio))
 }
+
+/// Raise the process's soft open-file descriptor limit (`RLIMIT_NOFILE`) up to `desired`
+/// (clamped to `rlim_max` and macOS `OPEN_MAX` fallback), so directory ingots with 1,500+
+/// companion `.safetensors` files never fail with `EMFILE` (`Too many open files`) in
+/// default macOS shells (`ulimit -n = 256`).
+pub fn raise_nofile_limit(desired: u64) -> Result<u64, FluxError> {
+    let mut rl = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: valid pointer to stack-allocated rlimit.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) } != 0 {
+        return Err(FluxError::last_os("getrlimit(RLIMIT_NOFILE)"));
+    }
+    if rl.rlim_cur >= desired {
+        return Ok(rl.rlim_cur);
+    }
+
+    // Try desired (clamped to rlim_max), then Darwin OPEN_MAX (10240) if kernel rejects higher.
+    let candidates = [desired.min(rl.rlim_max), 10_240u64.min(rl.rlim_max)];
+    for &target in &candidates {
+        if target <= rl.rlim_cur {
+            continue;
+        }
+        let next = libc::rlimit {
+            rlim_cur: target,
+            rlim_max: rl.rlim_max,
+        };
+        // SAFETY: valid pointer to stack-allocated rlimit.
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &next) } == 0 {
+            return Ok(target);
+        }
+    }
+    Ok(rl.rlim_cur)
+}

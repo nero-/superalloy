@@ -736,6 +736,9 @@ fn heading(title: &str, plain: bool) -> String {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // Raise macOS soft RLIMIT_NOFILE (default 256 in Terminal) so directory ingots with
+    // 1,500+ companion safetensors files open cleanly even when launched via llama-swap.
+    let _ = superalloy::raise_nofile_limit(65_536);
     let cli = Cli::parse();
     match dispatch(cli).await {
         Ok(()) => ExitCode::SUCCESS,

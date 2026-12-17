@@ -19,6 +19,7 @@ pub use session::{
     build_ingot_inspect_report, inspect_ingot_json, inspect_ingot_json_with_options,
     inspect_unverified_claim, sign_ingot_file, ServingSession, SessionConfig,
 };
+pub use superalloy_flux::raise_nofile_limit;
 pub use trust::{
     default_cache_dir, default_trust_path, encode_signing_key_pem, load_signing_key,
     parse_public_key, parse_signing_key_str, TrustManager,

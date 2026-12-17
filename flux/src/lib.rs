@@ -20,7 +20,8 @@ pub use mmap::{
     align_up, munmap_raw, system_page_size, verify_arm64_page_size, MappedRegion, PAGE_SIZE_BYTES,
 };
 pub use qos::{
-    current_thread_qos, pin_current_thread_pcore, set_current_thread_qos, ThreadQosClass,
+    current_thread_qos, pin_current_thread_pcore, raise_nofile_limit, set_current_thread_qos,
+    ThreadQosClass,
 };
 pub use sysinfo::{process_rss_bytes, sysctl_string, sysctl_u32, sysctl_u64, HostInfo};
 
